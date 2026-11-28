@@ -14,16 +14,14 @@ const recipePayload = (id, name) => ({
 });
 
 class FakeNyt {
-  constructor(box, { failIds = [], authFail = false, rateLimitIds = [], privateNotes = {}, helpful = {} } = {}) {
+  constructor(box, { failIds = [], authFail = false, rateLimitIds = [], helpful = {} } = {}) {
     this.box = box; this.failIds = failIds; this.authFail = authFail; this.rateLimitIds = rateLimitIds; this.fetched = [];
-    this.privateNotes = privateNotes; this.helpful = helpful;
+    this.helpful = helpful;
   }
   async recipePage(idOrUrl) {
     const id = String(idOrUrl).match(/recipes\/(\d+)/)?.[1] || String(idOrUrl);
     const notes = (this.helpful[id] || []).map((text, i) => ({ text, recommendedCount: 10 - i, status: 'approved', type: 'comment' }));
-    const page = { scoopRecipe: { title: `Page ${id}` }, helpfulNotes: JSON.stringify({ notes, totals: { helpful: notes.length, private: (this.privateNotes[id] || []).length } }) };
-    if (this.privateNotes[id]) page.privateNotes = JSON.stringify({ notes: this.privateNotes[id].map(text => ({ text, type: 'private' })) });
-    return page;
+    return { scoopRecipe: { title: `Page ${id}` }, helpfulNotes: JSON.stringify({ notes, totals: { helpful: notes.length } }) };
   }
   async recipeBox(page, perPage) {
     if (this.authFail) throw new NytAuthError('cookie expired');
@@ -161,14 +159,8 @@ describe('nyt_sync tool', () => {
     const text = r.content[0].text;
     assert.match(text, /Cookie accepted\. Recipe Box: 4 saved recipes/);
     assert.match(text, /Saved-recipe fields: id, name/);
-    assert.match(text, /notes: 0 entries/);
+    assert.match(text, /NYT tips: 0/);
     assert.equal(client._recipes.length, 0);
-  });
-
-  it('puts my private NYT notes in the recipe note', async () => {
-    setup(box3, { privateNotes: { '1': ['Used half the salt.'] } });
-    await handlers.nyt_sync({ action: 'run', limit: 1 });
-    assert.match(client._recipes[0].note, /My NYT notes:\n- Used half the salt\.$/);
   });
 
   it('reader_notes lists the most helpful notes first', async () => {

@@ -70,15 +70,15 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     try {
       if (index > 0) await sleep(delayMs);
       const payload = await nyt.recipe(c.id);
-      // The recipe page carries reader notes and the user's private notes; missing them shouldn't block the recipe.
-      let pageNotes = { helpful: [], privateNotes: [] };
+      // The recipe page carries the reader notes; missing them shouldn't block the recipe.
+      let pageNotes = { helpful: [] };
       try {
         await sleep(delayMs);
         pageNotes = notesFromPage(await nyt.recipePage(payload.url || c.id));
       } catch (err) {
         if (err instanceof NytAuthError || isRateLimit(err)) throw err;
       }
-      const mapped = mapNytRecipe(payload, { privateNotes: pageNotes.privateNotes });
+      const mapped = mapNytRecipe(payload);
       let tipsWarning = "";
       if (summarize && pageNotes.helpful.length) {
         try {

@@ -86,17 +86,23 @@ describe('NYT mapper', () => {
     assert.equal(mapNutrition([]), null);
   });
 
-  it('adds NYT notes to the recipe note when the payload has them', () => {
-    const r = mapNytRecipe({ ...payload, notes: ['Use less salt.', { content: 'Doubled the garlic.' }] });
-    assert.equal(r.nytNoteCount, 2);
-    assert.match(r.note, /NYT notes:\n- Use less salt\.\n- Doubled the garlic\.$/);
+  it("adds NYT's tips to the recipe note", () => {
+    const one = mapNytRecipe({ ...payload, notes: [{ description: 'Use Greek yogurt thinned with water.' }] });
+    assert.equal(one.tipCount, 1);
+    assert.match(one.note, /Tip:\n- Use Greek yogurt thinned with water\.$/);
+    assert.match(mapNytRecipe({ ...payload, notes: [{ description: 'A.' }, { description: 'B.' }] }).note, /Tips:\n- A\.\n- B\.$/);
   });
 
-  it('does not repeat a metric amount already in the quantity', () => {
+  it('puts grams in the quantity and the volume in the note when NYT gives both', () => {
     const r = mapNytRecipe({ ...payload,
       parts: [{ name: '', ingredients: [{ display_quantity: '', display_text: '1 cup/227 grams mascarpone' }] }],
       part_metrics: [{ name: '', ingredients: [{ display_text: '227 grams mascarpone' }] }] });
-    assert.deepEqual(r.ingredients[0], { name: 'mascarpone', quantity: '1 cup/227 grams', note: undefined });
+    assert.deepEqual(r.ingredients[0], { name: 'mascarpone', quantity: '227 g', note: '1 cup' });
+  });
+
+  it('reads a bare pinch or dash as the quantity', () => {
+    assert.deepEqual(parseIngredientLine('Pinch ground nutmeg'), { quantity: 'pinch', name: 'ground nutmeg', note: '' });
+    assert.deepEqual(parseIngredientLine('A dash of hot sauce, optional'), { quantity: 'dash', name: 'hot sauce', note: 'optional' });
   });
 
   it('parses sizes and ranges', () => {
