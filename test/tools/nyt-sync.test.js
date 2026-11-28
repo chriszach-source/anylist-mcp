@@ -291,4 +291,10 @@ describe('nyt_sync tool', () => {
     assert.equal((note.match(/Previous note/g) || []).length, 1);
     assert.match(note, /I halved the sugar\.$/);
   });
+
+  it('run shows sample reader tips', async () => {
+    setup(box3, { helpful: { '1': ['x'] } }, undefined, async () => '- Tip one\n- Tip two');
+    const r = await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.match(r.content[0].text, /Sample reader tips:\nAlpha:\n  - Tip one\n  - Tip two/);
+  });
 });

@@ -41,6 +41,11 @@ function formatResult(result, save) {
     out.push("", `Added to AnyList (${result.added.length}):`);
     for (const a of result.added) out.push(`- ${a.name} (NYT ${a.nytId})${a.warning}`);
     out.push(`Collection: ${result.collection}`);
+    const samples = result.added.filter(a => a.tipLines?.length).slice(0, 2);
+    if (samples.length) {
+      out.push("", "Sample reader tips:");
+      for (const a of samples) out.push(`${a.name}:`, ...a.tipLines.slice(0, 3).map(l => `  ${l}`));
+    }
     const withoutTips = result.added.filter(a => !a.readerTips);
     if (withoutTips.length) out.push(`No reader tips saved for ${withoutTips.length}. To add them by hand, call reader_notes with recipe_ids [${withoutTips.map(a => `"${a.nytId}"`).join(", ")}].`);
   }

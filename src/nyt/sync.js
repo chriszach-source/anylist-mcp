@@ -216,7 +216,8 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
       });
       names.add(created.name.toLowerCase());
       store.recordItem({ nytId: c.id, name: mapped.name, status: "synced", anylistName: created.name, error: null, tags: mapped.tags });
-      result.added.push({ name: created.name, nytId: c.id, warning: photo.warning + tipsWarning, readerTips: Boolean(mapped.readerTips) });
+      const tipLines = mapped.readerTips ? (mapped.note.split("Reader tips (")[1] || "").split("\n").slice(1).filter(l => l.startsWith("- ")) : [];
+      result.added.push({ name: created.name, nytId: c.id, warning: photo.warning + tipsWarning, readerTips: Boolean(mapped.readerTips), tipLines });
     } catch (err) {
       if (err instanceof NytAuthError) { result.stoppedReason = err.message; break; }
       if (isRateLimit(err)) { result.stoppedReason = `Stopped on a rate limit: ${err.message} Try again later.`; break; }
