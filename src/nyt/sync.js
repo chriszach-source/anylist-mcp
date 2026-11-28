@@ -23,27 +23,90 @@ export async function listRecipeBox(nyt, { sleep = defaultSleep, delayMs = 2000 
 }
 
 /**
- * Put every synced recipe that isn't in the NYT Cooking collection yet into it, in one request.
- * Each collection call downloads the whole AnyList account first, so one call per batch keeps
- * AnyList from rate-limiting. Runs on every save, so recipes a 429 left out are filed next run.
+ * File synced recipes into collections: every one into NYT Cooking, and each into any existing
+ * collection whose name matches one of its NYT tags (for example "Dessert" or "Soup"). One account
+ * download to read the collections and one request to add, since each collection call downloads
+ * the whole AnyList account and bursts of those get rate-limited. Runs on every save, so recipes a
+ * 429 left out are filed next run.
  * @returns {Promise<string>} a one-line report
  */
-export async function fileIntoCollection({ anylist, store }) {
+export async function fileIntoCollections({ anylist, store }) {
   try {
     const collections = await anylist.getRecipeCollections();
-    let match = collections.find(col => col.name.toLowerCase() === COLLECTION_NAME.toLowerCase());
-    if (!match) match = { ...(await anylist.createRecipeCollection(COLLECTION_NAME, [])), recipeNames: [] };
-    const inCollection = new Set((match.recipeNames || []).map(n => n.toLowerCase()));
-    const missing = [...store.getItems().values()]
-      .filter(i => i.status === "synced" && i.anylistName && !inCollection.has(i.anylistName.toLowerCase()))
-      .map(i => i.anylistName);
-    if (!missing.length) return `${match.name}: up to date`;
-    const change = await anylist.addRecipesToCollection(match.name, missing);
-    return `${match.name}: filed ${change.changed.length}${change.notFound.length ? `; not found: ${change.notFound.join(", ")}` : ""}`;
+    if (!collections.some(c => c.name.toLowerCase() === COLLECTION_NAME.toLowerCase())) {
+      collections.push({ ...(await anylist.createRecipeCollection(COLLECTION_NAME, [])), recipeNames: [] });
+    }
+    const synced = [...store.getItems().values()].filter(i => i.status === "synced" && i.anylistName);
+    const plan = {};
+    for (const col of collections) {
+      const key = col.name.toLowerCase();
+      const have = new Set((col.recipeNames || []).map(n => n.toLowerCase()));
+      const want = synced.filter(i => !have.has(i.anylistName.toLowerCase()) && (
+        key === COLLECTION_NAME.toLowerCase() ||
+        Object.values(i.tags || {}).flat().some(t => t.toLowerCase() === key)
+      )).map(i => i.anylistName);
+      if (want.length) plan[col.name] = want;
+    }
+    if (!Object.keys(plan).length) return "up to date";
+    const { added, notFound } = await anylist.addRecipesToCollections(plan);
+    const parts = Object.entries(added).map(([name, list]) => `${name} +${list.length}`);
+    return (parts.join(", ") || "up to date") + (notFound.length ? `; not found: ${notFound.join(", ")}` : "");
   } catch (err) {
     if (isRateLimit(err)) return "not updated (AnyList rate limit); the next run will file these";
     return `not updated: ${err.message}`;
   }
+}
+
+/**
+ * Overwrite an AnyList recipe that already came from NYT with a fresh build from NYT: ingredients,
+ * steps, note, nutrition, times, servings, photo, and source. Keeps the AnyList name, and keeps the
+ * old note at the end of the new one so nothing written there is lost. Only call with approval.
+ */
+export async function rebuildRecipe({ anylist, nyt, store, nytId, summarize = null, sleep = defaultSleep, delayMs = 2000 }) {
+  const name = await findSyncedRecipe(anylist, store, nytId);
+  if (!name) throw new Error(`No AnyList recipe found for NYT recipe ${nytId}.`);
+  const payload = await nyt.recipe(nytId);
+  const mapped = mapNytRecipe(payload);
+  await sleep(delayMs);
+  let tipsWarning = "";
+  try {
+    const { helpful } = notesFromPage(await nyt.recipePage(payload.url || nytId));
+    const tips = summarize && helpful.length ? await summarize(mapped.name, helpful) : null;
+    if (tips) mapped.note = upsertReaderTips(mapped.note, tips);
+  } catch (err) {
+    if (err instanceof NytAuthError || isRateLimit(err)) throw err;
+    tipsWarning = ` (reader tips skipped: ${err.message})`;
+  }
+  const old = (await anylist.getRecipeDetails(name)).note?.trim();
+  const date = new Date().toISOString().slice(0, 10);
+  const note = old ? `${mapped.note}\n\nPrevious note (kept when rebuilt from NYT, ${date}):\n${old}` : mapped.note;
+  const photo = mapped.photoUrl ? await resolvePhoto(anylist, mapped.photoUrl) : { photoIds: [], photoUrls: [], warning: "" };
+  await anylist.updateRecipe(name, {
+    ingredients: mapped.ingredients.map(toIngredient),
+    preparationSteps: mapped.steps,
+    note,
+    sourceName: mapped.sourceName,
+    sourceUrl: mapped.sourceUrl,
+    prepTime: mapped.prepMinutes ? mapped.prepMinutes * 60 : null,
+    cookTime: mapped.cookMinutes ? mapped.cookMinutes * 60 : null,
+    servings: mapped.servings,
+    photoIds: photo.photoIds,
+    photoUrls: photo.photoUrls,
+    nutritionalInfo: mapped.nutrition,
+  });
+  store.recordItem({ nytId: String(nytId), name: mapped.name, status: "synced", anylistName: name, error: null, tags: mapped.tags });
+  return { name, nytName: mapped.name, warning: photo.warning + tipsWarning };
+}
+
+/** Fill in NYT tags for recorded recipes that lack them (synced before tags were saved). */
+export async function backfillTags({ nyt, store, max = 60, sleep = defaultSleep, delayMs = 2000 }) {
+  const lacking = [...store.getItems().values()].filter(i => !i.tags).slice(0, max);
+  for (const [i, item] of lacking.entries()) {
+    if (i > 0) await sleep(delayMs);
+    const tags = mapNytRecipe(await nyt.recipe(item.nytId)).tags;
+    store.recordItem({ ...item, tags });
+  }
+  return { filled: lacking.length, remaining: [...store.getItems().values()].filter(i => !i.tags).length };
 }
 
 const isRateLimit = (err) => err instanceof NytRateLimitError || /\b429\b/.test(err?.message || "");
@@ -113,7 +176,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
         }
       }
       if (names.has(mapped.name.toLowerCase())) {
-        const row = { nytId: c.id, name: mapped.name, status: "skipped_name_conflict", anylistName: mapped.name, error: null };
+        const row = { nytId: c.id, name: mapped.name, status: "skipped_name_conflict", anylistName: mapped.name, error: null, tags: mapped.tags };
         result.skipped.push({ ...row, reason: "an AnyList recipe already has this name; left it alone" });
         if (save) store.recordItem(row);
         continue;
@@ -146,7 +209,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     }
   }
 
-  if (save) result.collection = await fileIntoCollection({ anylist, store });
+  if (save) result.collection = await fileIntoCollections({ anylist, store });
   return result;
 }
 

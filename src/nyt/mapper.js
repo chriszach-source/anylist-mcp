@@ -178,6 +178,9 @@ export function mapNytRecipe(payload) {
   const topnote = plainText(payload.topnote?.content ?? payload.topnote ?? "");
   if (topnote) noteParts.push(topnote);
   if (nytNotes.length) noteParts.push(`${nytNotes.length === 1 ? "Tip" : "Tips"}:\n${nytNotes.map(n => `- ${n}`).join("\n")}`);
+  const tags = nytTags(payload.tag_categories);
+  const tagList = [...new Set(Object.values(tags).flat())];
+  if (tagList.length) noteParts.push(`NYT tags: ${tagList.join(", ")}`);
   return {
     nytId: String(payload.id),
     name: plainText(payload.name),
@@ -192,8 +195,16 @@ export function mapNytRecipe(payload) {
     photoUrl: pickImage(payload.image),
     nutrition: mapNutrition(payload.nutritional_information),
     tipCount: nytNotes.length,
-    tags: Object.fromEntries((payload.tag_categories || []).filter(c => c?.name && c.tags?.length).map(c => [c.name, c.tags])),
+    tags,
   };
+}
+
+/** NYT's tag categories as { Course: ["Dessert"], ... }, without NYT's internal shopping flags. */
+export function nytTags(categories) {
+  return Object.fromEntries((categories || [])
+    .filter(c => c?.name && c.tags?.length)
+    .map(c => [c.name, c.tags.filter(t => t && !/^not-shoppable/i.test(t))])
+    .filter(([, t]) => t.length));
 }
 
 /** NYT recipe id from a cooking.nytimes.com URL, or null. */

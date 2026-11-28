@@ -218,7 +218,7 @@ Organize recipes into named collections.
 
 ## `nyt_sync` (HTTP server only)
 
-Copies recipes saved in your NYT Cooking Recipe Box into AnyList. Add-only: it never deletes or overwrites an AnyList recipe, and recipes you unsave in NYT stay in AnyList. Every recipe it adds also goes into the **NYT Cooking** collection (created on first use), in one request per run, since every collection call downloads the whole AnyList account and bursts of those get rate-limited. Each `run` also files any synced recipe a rate limit left out earlier. NYT's tags for each recipe (course, cuisine, special diet, and so on) are saved in the sync table for later collection mapping.
+Copies recipes saved in your NYT Cooking Recipe Box into AnyList. Add-only: it never deletes or overwrites an AnyList recipe, and recipes you unsave in NYT stay in AnyList. Every recipe it adds also goes into the **NYT Cooking** collection (created on first use), in one request per run, since every collection call downloads the whole AnyList account and bursts of those get rate-limited. Each `run` also files any synced recipe a rate limit left out earlier. Recipes also go into any existing collection whose name matches one of their NYT tags (case doesn't matter), such as `Dessert`, `Main Course`, or `Soup`. The note ends with an "NYT tags:" line listing all of them.
 
 NYT Cooking has no official API; this reads the same JSON endpoints the site uses, with your own signed-in cookie. Check NYT's terms of service before using it.
 
@@ -231,6 +231,9 @@ NYT Cooking has no official API; this reads the same JSON endpoints the site use
 | `dry_run` | Shows how new Recipe Box recipes would look in AnyList (quantity, item, and note per ingredient). Writes nothing |
 | `run` | Adds new Recipe Box recipes to AnyList |
 | `reader_notes` | Fetches the most helpful public reader notes (most recommended first) for up to 5 recipes, for Claude to summarize |
+| `existing` | Lists AnyList recipes that came from NYT before the sync (it skips those), with the AnyList name next to NYT's so renamed ones can be reviewed. No AnyList calls |
+| `rebuild` | Overwrites approved earlier imports (`recipe_ids`, up to 10) with a fresh build from NYT. Keeps the AnyList name, and keeps the old note at the end of the new one |
+| `tags` | Counts NYT tags across recorded recipes, filling in missing ones from NYT first, to plan collections. No AnyList calls |
 | `add_reader_tips` | Saves a summary (`tips`, one per line) for one synced recipe as a "Reader tips" section at the end of its AnyList note. Replaces only an earlier Reader tips section |
 
 | Parameter | Type | Description |
