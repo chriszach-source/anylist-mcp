@@ -218,7 +218,7 @@ Organize recipes into named collections.
 
 ## `nyt_sync` (HTTP server only)
 
-Copies recipes saved in your NYT Cooking Recipe Box into AnyList. Add-only: it never deletes or overwrites an AnyList recipe, and recipes you unsave in NYT stay in AnyList. Every recipe it adds also goes into the **NYT Cooking** collection (created on first use).
+Copies recipes saved in your NYT Cooking Recipe Box into AnyList. Add-only: it never deletes or overwrites an AnyList recipe, and recipes you unsave in NYT stay in AnyList. Every recipe it adds also goes into the **NYT Cooking** collection (created on first use), one recipe per request with a 1-second pause, since bursts of collection writes get rate-limited by AnyList. Each `run` first files any synced recipe still missing from the collection. NYT's tags for each recipe (course, cuisine, special diet, and so on) are saved in the sync table for later collection mapping.
 
 NYT Cooking has no official API; this reads the same JSON endpoints the site uses, with your own signed-in cookie. Check NYT's terms of service before using it.
 
