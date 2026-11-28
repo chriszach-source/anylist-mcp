@@ -48,6 +48,7 @@ export function evictSession(userId) {
   if (session) {
     clearTimeout(session.timer);
     sessions.delete(userId);
+    closeClient(session.client);
   }
 }
 
@@ -55,5 +56,12 @@ function resetIdleTimer(userId, session) {
   clearTimeout(session.timer);
   session.timer = setTimeout(() => {
     sessions.delete(userId);
+    closeClient(session.client);
   }, IDLE_TIMEOUT_MS);
+}
+
+// Close the AnyList websocket. Without this, a dropped session's client keeps
+// listening and re-downloads all account data on every list change.
+function closeClient(client) {
+  client.disconnect().catch(err => console.error(err.message));
 }

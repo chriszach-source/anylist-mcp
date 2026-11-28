@@ -238,6 +238,13 @@ setInterval(deleteExpiredTokens, 60 * 60 * 1000); // hourly
 
 // ── Start server ──────────────────────────────────────────────────────────────
 
+// anylist-js refreshes lists from a websocket listener with no error handling,
+// so a 429 from AnyList surfaces as an unhandled rejection. Log it instead of
+// letting Node exit the whole server.
+process.on("unhandledRejection", (reason) => {
+  console.error("Unhandled rejection:", reason);
+});
+
 validateEnv();
 getDb(); // Initialize DB (runs migrations)
 
