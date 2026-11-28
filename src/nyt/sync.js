@@ -32,29 +32,38 @@ export async function listRecipeBox(nyt, { sleep = defaultSleep, delayMs = 2000 
  */
 export async function fileIntoCollections({ anylist, store }) {
   try {
-    const collections = await anylist.getRecipeCollections();
-    if (!collections.some(c => c.name.toLowerCase() === COLLECTION_NAME.toLowerCase())) {
-      collections.push({ ...(await anylist.createRecipeCollection(COLLECTION_NAME, [])), recipeNames: [] });
-    }
-    const synced = [...store.getItems().values()].filter(i => i.status === "synced" && i.anylistName);
-    const plan = {};
-    for (const col of collections) {
-      const key = col.name.toLowerCase();
-      const have = new Set((col.recipeNames || []).map(n => n.toLowerCase()));
-      const want = synced.filter(i => !have.has(i.anylistName.toLowerCase()) && (
-        key === COLLECTION_NAME.toLowerCase() ||
-        Object.values(i.tags || {}).flat().some(t => t.toLowerCase() === key)
-      )).map(i => i.anylistName);
-      if (want.length) plan[col.name] = want;
-    }
+    const plan = await planCollections({ anylist, store });
     if (!Object.keys(plan).length) return "up to date";
-    const { added, notFound } = await anylist.addRecipesToCollections(plan);
-    const parts = Object.entries(added).map(([name, list]) => `${name} +${list.length}`);
-    return (parts.join(", ") || "up to date") + (notFound.length ? `; not found: ${notFound.join(", ")}` : "");
+    await anylist.addRecipesToCollections(plan);
+    // Report what AnyList actually saved, not what was sent.
+    const still = await planCollections({ anylist, store });
+    const parts = Object.entries(plan).map(([name, list]) => `${name} +${list.length - (still[name]?.length || 0)}`);
+    const left = Object.values(still).reduce((n, l) => n + l.length, 0);
+    return parts.join(", ") + (left ? `; ${left} not saved yet, retried next run` : "");
   } catch (err) {
     if (isRateLimit(err)) return "not updated (AnyList rate limit); the next run will file these";
     return `not updated: ${err.message}`;
   }
+}
+
+/** Which synced recipes each collection is still missing: { collectionName: [recipe names] }. */
+async function planCollections({ anylist, store }) {
+  const collections = await anylist.getRecipeCollections();
+  if (!collections.some(c => c.name.toLowerCase() === COLLECTION_NAME.toLowerCase())) {
+    collections.push({ ...(await anylist.createRecipeCollection(COLLECTION_NAME, [])), recipeNames: [] });
+  }
+  const synced = [...store.getItems().values()].filter(i => i.status === "synced" && i.anylistName);
+  const plan = {};
+  for (const col of collections) {
+    const key = col.name.toLowerCase();
+    const have = new Set((col.recipeNames || []).map(n => n.toLowerCase()));
+    const want = synced.filter(i => !have.has(i.anylistName.toLowerCase()) && (
+      key === COLLECTION_NAME.toLowerCase() ||
+      Object.values(i.tags || {}).flat().some(t => t.toLowerCase() === key)
+    )).map(i => i.anylistName);
+    if (want.length) plan[col.name] = want;
+  }
+  return plan;
 }
 
 /**

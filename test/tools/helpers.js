@@ -218,6 +218,7 @@ export class MockAnyListClient {
     for (const [name, recipeNames] of Object.entries(plan)) {
       const c = this._collections.find(c => c.name.toLowerCase() === name.toLowerCase());
       if (!c) { missingCollections.push(name); continue; }
+      if ((this._ignoreCollections || []).includes(c.name)) continue; // AnyList silently dropping a change
       for (const rName of recipeNames) {
         const r = this._recipes.find(r => r.name.toLowerCase() === rName.toLowerCase());
         if (!r) { notFound.add(rName); continue; }

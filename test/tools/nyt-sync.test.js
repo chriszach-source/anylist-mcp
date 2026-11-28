@@ -261,4 +261,14 @@ describe('nyt_sync tool', () => {
     assert.match(r.content[0].text, /- Course: Dessert: 1/);
   });
 
+
+  it('reports collection changes AnyList did not save, and retries them next run', async () => {
+    client._collections.push({ identifier: 'c-d', name: 'Dessert', recipeCount: 0, recipeNames: [] });
+    client._ignoreCollections = ['Dessert'];
+    const r = await handlers.nyt_sync({ action: 'run', limit: 2 });
+    assert.match(r.content[0].text, /Dessert \+0.*; 2 not saved yet, retried next run/);
+    client._ignoreCollections = [];
+    const again = await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.match(again.content[0].text, /Dessert \+3/);
+  });
 });
