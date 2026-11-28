@@ -66,6 +66,7 @@ function migrate(db) {
     "ALTER TABLE oauth_clients ADD COLUMN client_secret_hash TEXT",
     "ALTER TABLE oauth_clients ADD COLUMN user_id TEXT REFERENCES users(id)",
     "ALTER TABLE oauth_clients ADD COLUMN client_name TEXT",
+    "ALTER TABLE nyt_sync_items ADD COLUMN tags TEXT", // NYT tag categories as JSON, for collection mapping
   ]) {
     try { db.exec(sql); } catch { /* column already exists */ }
   }
@@ -245,15 +246,15 @@ export function nytStoreFor(userId) {
     getCredentials: () => getNytCredentials(userId),
     getItems: () => new Map(
       db.prepare("SELECT * FROM nyt_sync_items WHERE user_id = ?").all(userId)
-        .map(r => [r.nyt_id, { nytId: r.nyt_id, name: r.name, status: r.status, anylistName: r.anylist_name, error: r.error, updatedAt: r.updated_at }])
+        .map(r => [r.nyt_id, { nytId: r.nyt_id, name: r.name, status: r.status, anylistName: r.anylist_name, error: r.error, tags: r.tags ? JSON.parse(r.tags) : null, updatedAt: r.updated_at }])
     ),
-    recordItem: ({ nytId, name, status, anylistName, error }) => db.prepare(`
-      INSERT INTO nyt_sync_items (user_id, nyt_id, name, status, anylist_name, error, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, unixepoch())
+    recordItem: ({ nytId, name, status, anylistName, error, tags }) => db.prepare(`
+      INSERT INTO nyt_sync_items (user_id, nyt_id, name, status, anylist_name, error, tags, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, unixepoch())
       ON CONFLICT(user_id, nyt_id) DO UPDATE SET
         name = excluded.name, status = excluded.status, anylist_name = excluded.anylist_name,
-        error = excluded.error, updated_at = unixepoch()
-    `).run(userId, nytId, name || null, status, anylistName || null, error || null),
+        error = excluded.error, tags = COALESCE(excluded.tags, nyt_sync_items.tags), updated_at = unixepoch()
+    `).run(userId, nytId, name || null, status, anylistName || null, error || null, tags ? JSON.stringify(tags) : null),
   };
 }
 

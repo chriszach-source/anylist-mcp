@@ -22,6 +22,38 @@ export async function listRecipeBox(nyt, { sleep = defaultSleep, delayMs = 2000 
   }
 }
 
+/**
+ * Put every synced recipe that isn't in the NYT Cooking collection yet into it, one recipe per
+ * request with a pause between, since a burst of collection writes gets a 429 from AnyList. Runs on
+ * every save, so recipes a rate limit left out are filed on the next run.
+ * @returns {Promise<string>} a one-line report
+ */
+export async function fileIntoCollection({ anylist, store, sleep = defaultSleep, delayMs = 1000 }) {
+  try {
+    const collections = await anylist.getRecipeCollections();
+    let match = collections.find(col => col.name.toLowerCase() === COLLECTION_NAME.toLowerCase());
+    if (!match) match = { ...(await anylist.createRecipeCollection(COLLECTION_NAME, [])), recipeNames: [] };
+    const inCollection = new Set((match.recipeNames || []).map(n => n.toLowerCase()));
+    const missing = [...store.getItems().values()]
+      .filter(i => i.status === "synced" && i.anylistName && !inCollection.has(i.anylistName.toLowerCase()))
+      .map(i => i.anylistName);
+    let filed = 0;
+    for (const [i, name] of missing.entries()) {
+      if (i > 0) await sleep(delayMs);
+      try {
+        await anylist.addRecipesToCollection(match.name, [name]);
+        filed++;
+      } catch (err) {
+        if (isRateLimit(err)) return `${match.name}: filed ${filed}; ${missing.length - filed} left for the next run (AnyList rate limit)`;
+        throw err;
+      }
+    }
+    return missing.length ? `${match.name}: filed ${filed}` : `${match.name}: up to date`;
+  } catch (err) {
+    return `not updated: ${err.message}`;
+  }
+}
+
 const isRateLimit = (err) => err instanceof NytRateLimitError || /\b429\b/.test(err?.message || "");
 
 /**
@@ -35,7 +67,7 @@ const isRateLimit = (err) => err instanceof NytRateLimitError || /\b429\b/.test(
  * @param {string[]} [opts.ids]  only these NYT recipe ids (must be saved, or not: no box check)
  * @param {Function} [opts.summarize]  from makeSummarizer(); when set, reader tips go into each note
  */
-export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, summarize = null, sleep = defaultSleep, delayMs = 2000 }) {
+export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, summarize = null, sleep = defaultSleep, delayMs = 2000, collectionDelayMs = 1000 }) {
   const result = { boxTotal: null, newCount: 0, previews: [], added: [], skipped: [], failed: [], stoppedReason: null, collection: null };
 
   const known = store.getItems();
@@ -112,7 +144,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
         nutritionalInfo: mapped.nutrition,
       });
       names.add(created.name.toLowerCase());
-      store.recordItem({ nytId: c.id, name: mapped.name, status: "synced", anylistName: created.name, error: null });
+      store.recordItem({ nytId: c.id, name: mapped.name, status: "synced", anylistName: created.name, error: null, tags: mapped.tags });
       result.added.push({ name: created.name, nytId: c.id, warning: photo.warning + tipsWarning, readerTips: Boolean(mapped.readerTips) });
     } catch (err) {
       if (err instanceof NytAuthError) { result.stoppedReason = err.message; break; }
@@ -122,20 +154,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     }
   }
 
-  if (save && result.added.length > 0) {
-    const addedNames = result.added.map(a => a.name);
-    try {
-      const collections = await anylist.getRecipeCollections();
-      let match = collections.find(col => col.name.toLowerCase() === COLLECTION_NAME.toLowerCase());
-      if (!match) match = await anylist.createRecipeCollection(COLLECTION_NAME, []);
-      const change = await anylist.addRecipesToCollection(match.name, addedNames);
-      result.collection = change.notFound?.length
-        ? `${match.name} (could not find to add: ${change.notFound.join(", ")})`
-        : match.name;
-    } catch (err) {
-      result.collection = `not updated: ${err.message}`;
-    }
-  }
+  if (save) result.collection = await fileIntoCollection({ anylist, store, sleep, delayMs: collectionDelayMs });
   return result;
 }
 

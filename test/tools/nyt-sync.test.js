@@ -11,6 +11,7 @@ const recipePayload = (id, name) => ({
   parts: [{ name: '', ingredients: [{ display_quantity: '2', display_text: 'eggs' }] }],
   directions: [{ name: '', steps: [{ description: 'Cook.' }] }],
   nutritional_information: [], notes: [],
+  tag_categories: [{ name: 'Course', tags: ['Dessert'] }],
 });
 
 class FakeNyt {
@@ -203,5 +204,26 @@ describe('nyt_sync tool', () => {
     const r = await handlers.nyt_sync({ action: 'run', limit: 1 });
     assert.equal(client._recipes.length, 1);
     assert.match(r.content[0].text, /reader tips skipped: Claude API returned HTTP 401/);
+  });
+
+  it('records NYT tags for each synced recipe', async () => {
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.deepEqual(store.items.get('1').tags, { Course: ['Dessert'] });
+  });
+
+  it('files recipes a rate limit left out of the collection on the next run', async () => {
+    let calls = 0;
+    const realAdd = client.addRecipesToCollection.bind(client);
+    client.addRecipesToCollection = async (name, names) => {
+      calls++;
+      if (calls === 2) throw new Error('Failed to add recipes to collection: Response code 429 (Too Many Requests)');
+      return realAdd(name, names);
+    };
+    const first = await handlers.nyt_sync({ action: 'run', limit: 3 });
+    assert.match(first.content[0].text, /Collection: NYT Cooking: filed 1; 2 left for the next run \(AnyList rate limit\)/);
+    client.addRecipesToCollection = realAdd;
+    const second = await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.match(second.content[0].text, /Collection: NYT Cooking: filed 3/);
+    assert.equal(client._collections.find(c => c.name === 'NYT Cooking').recipeNames.length, 4);
   });
 });

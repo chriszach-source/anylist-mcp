@@ -164,7 +164,8 @@ const minutes = (t) => {
  * @param {object} payload NYT recipe JSON
  * @returns {{nytId: string, name: string, ingredients: object[], steps: string[], note: string,
  *   sourceName: string, sourceUrl: string, prepMinutes: number|null, cookMinutes: number|null,
- *   servings: string|null, photoUrl: string|null, nutrition: string|null, tipCount: number}}
+ *   servings: string|null, photoUrl: string|null, nutrition: string|null, tipCount: number,
+ *   tags: Object<string, string[]>}}  tags: NYT's tag categories, e.g. { Course: ["Dessert"] }
  */
 export function mapNytRecipe(payload) {
   if (!payload || !payload.name) throw new Error("Unexpected NYT recipe payload (no name).");
@@ -191,6 +192,7 @@ export function mapNytRecipe(payload) {
     photoUrl: pickImage(payload.image),
     nutrition: mapNutrition(payload.nutritional_information),
     tipCount: nytNotes.length,
+    tags: Object.fromEntries((payload.tag_categories || []).filter(c => c?.name && c.tags?.length).map(c => [c.name, c.tags])),
   };
 }
 
