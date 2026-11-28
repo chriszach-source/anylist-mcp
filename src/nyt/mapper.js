@@ -152,11 +152,13 @@ const minutes = (t) => {
 
 /**
  * @param {object} payload NYT recipe JSON
+ * @param {{privateNotes?: string[]}} [extra] the user's own notes, from the recipe page
  * @returns {{nytId: string, name: string, ingredients: object[], steps: string[], note: string,
  *   sourceName: string, sourceUrl: string, prepMinutes: number|null, cookMinutes: number|null,
- *   servings: string|null, photoUrl: string|null, nutrition: string|null, nytNoteCount: number}}
+ *   servings: string|null, photoUrl: string|null, nutrition: string|null, nytNoteCount: number,
+ *   privateNoteCount: number}}
  */
-export function mapNytRecipe(payload) {
+export function mapNytRecipe(payload, { privateNotes = [] } = {}) {
   if (!payload || !payload.name) throw new Error("Unexpected NYT recipe payload (no name).");
   const byline = payload.content_attribution?.primary_byline?.names?.join(", ") || payload.byline || "";
   const nytNotes = noteTexts(payload.notes);
@@ -167,6 +169,8 @@ export function mapNytRecipe(payload) {
   const topnote = plainText(payload.topnote?.content ?? payload.topnote ?? "");
   if (topnote) noteParts.push(topnote);
   if (nytNotes.length) noteParts.push(`NYT notes:\n${nytNotes.map(n => `- ${n}`).join("\n")}`);
+  const mine = privateNotes.map(plainText).filter(Boolean);
+  if (mine.length) noteParts.push(`My NYT notes:\n${mine.map(n => `- ${n}`).join("\n")}`);
   return {
     nytId: String(payload.id),
     name: plainText(payload.name),
@@ -181,6 +185,7 @@ export function mapNytRecipe(payload) {
     photoUrl: pickImage(payload.image),
     nutrition: mapNutrition(payload.nutritional_information),
     nytNoteCount: nytNotes.length,
+    privateNoteCount: mine.length,
   };
 }
 

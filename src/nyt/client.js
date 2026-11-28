@@ -57,4 +57,51 @@ export default class NytCookingClient {
   async recipe(id) {
     return this._get(`/api/v2/recipes/${encodeURIComponent(id)}`);
   }
+
+  /**
+   * The recipe web page's embedded data (Next.js pageProps). It carries the reader notes
+   * (helpfulNotes, allNotes) that the JSON endpoint lacks, and with the cookie, the user's own.
+   */
+  async recipePage(id) {
+    const headers = { "user-agent": HEADERS["user-agent"], accept: "text/html" };
+    if (this.cookie) headers.cookie = `NYT-S=${this.cookie}`;
+    const res = await this.fetch(new URL(`/recipes/${encodeURIComponent(id)}`, SITE), { headers });
+    if (res.status === 429) throw new NytRateLimitError("NYT Cooking returned 429 Too Many Requests.");
+    if (!res.ok) throw new Error(`NYT Cooking recipe page returned HTTP ${res.status}.`);
+    const match = (await res.text()).match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
+    if (!match) throw new Error("NYT Cooking recipe page had no embedded data.");
+    return JSON.parse(match[1])?.props?.pageProps || {};
+  }
+}
+
+const parseMaybeJson = (v) => {
+  if (typeof v !== "string") return v;
+  try { return JSON.parse(v); } catch { return null; }
+};
+
+/**
+ * Reader and private notes from recipePage() data.
+ * helpful: most-recommended public notes first. privateNotes: the signed-in user's own notes
+ * (where NYT puts them when signed in is unconfirmed, so any notes list or note typed private counts).
+ */
+export function notesFromPage(pageProps = {}) {
+  const helpfulData = parseMaybeJson(pageProps.helpfulNotes) || {};
+  const helpful = (helpfulData.notes || [])
+    .filter(n => n?.text && n.status !== "rejected")
+    .map(n => ({ text: n.text, recommendedCount: n.recommendedCount || 0 }))
+    .sort((a, b) => b.recommendedCount - a.recommendedCount);
+  const privateNotes = [];
+  for (const [key, value] of Object.entries(pageProps)) {
+    const data = parseMaybeJson(value);
+    const notes = Array.isArray(data?.notes) ? data.notes : Array.isArray(data) ? data : [];
+    for (const n of notes) {
+      if (n?.text && (/private/i.test(key) || /private/i.test(n.type || ""))) privateNotes.push(n.text);
+    }
+  }
+  return {
+    helpful,
+    helpfulTotal: helpfulData.totals?.helpful ?? helpful.length,
+    privateCount: helpfulData.totals?.private ?? null,
+    privateNotes: [...new Set(privateNotes)],
+  };
 }

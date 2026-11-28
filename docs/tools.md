@@ -230,14 +230,17 @@ NYT Cooking has no official API; this reads the same JSON endpoints the site use
 | `inspect` | Checks the cookie, reads one Recipe Box page and one signed-in recipe, and lists the fields that came back. Writes nothing |
 | `dry_run` | Shows how new Recipe Box recipes would look in AnyList (quantity, item, and note per ingredient). Writes nothing |
 | `run` | Adds new Recipe Box recipes to AnyList |
+| `reader_notes` | Fetches the most helpful public reader notes (most recommended first) for up to 5 recipes, for Claude to summarize |
+| `add_reader_tips` | Saves a summary (`tips`, one per line) for one synced recipe as a "Reader tips" section at the end of its AnyList note. Replaces only an earlier Reader tips section |
 
 | Parameter | Type | Description |
 |-----------|------|-------------|
 | `limit` | number | Most new recipes to process (default 3) |
 | `all` | boolean | Process every new recipe |
-| `recipe_ids` | string[] | Only these NYT recipe ids or cooking.nytimes.com URLs |
+| `recipe_ids` | string[] | NYT recipe ids or cooking.nytimes.com URLs: only these (`dry_run`, `run`), up to 5 (`reader_notes`), or exactly one (`add_reader_tips`) |
+| `tips` | string | Reader tips summary, one per line (`add_reader_tips`) |
 
-How a recipe is mapped: NYT ingredient groups become ingredient headings; each ingredient's US amount goes in Quantity, the part before the first comma in Item, and the rest (prep, parentheticals, and the metric amount, such as `285 g`) in Note. Steps keep NYT's order, with step groups as `# ` headings. The note holds the byline, total time, and NYT's introduction. Nutrition, servings, times, source, and the main photo (uploaded into AnyList) are filled in.
+How a recipe is mapped: NYT ingredient groups become ingredient headings; each ingredient's US amount goes in Quantity, the part before the first comma in Item, and the rest (prep, parentheticals, and the metric amount, such as `285 g`) in Note. Steps keep NYT's order, with step groups as `# ` headings. The note holds the byline, total time, NYT's introduction, and your own private NYT notes when the recipe page includes them. Nutrition, servings, times, source, and the main photo (uploaded into AnyList) are filled in.
 
 Skipped without changes: a recipe whose NYT URL is already the source of an AnyList recipe, and a recipe whose name an AnyList recipe already has. Failed recipes are retried on the next run. A 429 from NYT or AnyList stops the run.
 

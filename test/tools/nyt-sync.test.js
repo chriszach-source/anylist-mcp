@@ -14,8 +14,15 @@ const recipePayload = (id, name) => ({
 });
 
 class FakeNyt {
-  constructor(box, { failIds = [], authFail = false, rateLimitIds = [] } = {}) {
+  constructor(box, { failIds = [], authFail = false, rateLimitIds = [], privateNotes = {}, helpful = {} } = {}) {
     this.box = box; this.failIds = failIds; this.authFail = authFail; this.rateLimitIds = rateLimitIds; this.fetched = [];
+    this.privateNotes = privateNotes; this.helpful = helpful;
+  }
+  async recipePage(id) {
+    const notes = (this.helpful[id] || []).map((text, i) => ({ text, recommendedCount: 10 - i, status: 'approved', type: 'comment' }));
+    const page = { scoopRecipe: { title: `Page ${id}` }, helpfulNotes: JSON.stringify({ notes, totals: { helpful: notes.length, private: (this.privateNotes[id] || []).length } }) };
+    if (this.privateNotes[id]) page.privateNotes = JSON.stringify({ notes: this.privateNotes[id].map(text => ({ text, type: 'private' })) });
+    return page;
   }
   async recipeBox(page, perPage) {
     if (this.authFail) throw new NytAuthError('cookie expired');
@@ -155,5 +162,35 @@ describe('nyt_sync tool', () => {
     assert.match(text, /Saved-recipe fields: id, name/);
     assert.match(text, /notes: 0 entries/);
     assert.equal(client._recipes.length, 0);
+  });
+
+  it('puts my private NYT notes in the recipe note', async () => {
+    setup(box3, { privateNotes: { '1': ['Used half the salt.'] } });
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.match(client._recipes[0].note, /My NYT notes:\n- Used half the salt\.$/);
+  });
+
+  it('reader_notes lists the most helpful notes first', async () => {
+    setup(box3, { helpful: { '1': ['Add saffron.', 'Use a hotter pan.'] } });
+    const r = await handlers.nyt_sync({ action: 'reader_notes', recipe_ids: ['1'] });
+    const text = r.content[0].text;
+    assert.match(text, /## Page 1 \(NYT 1\): top 2 of 2 helpful notes/);
+    assert.ok(text.indexOf('(10 found helpful) Add saffron.') < text.indexOf('(9 found helpful) Use a hotter pan.'));
+    assert.equal((await handlers.nyt_sync({ action: 'reader_notes' })).isError, true);
+  });
+
+  it('add_reader_tips appends a section and replaces only its own earlier section', async () => {
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    client._recipes[0].note = 'My own words.';
+    await handlers.nyt_sync({ action: 'add_reader_tips', recipe_ids: ['1'], tips: '- Add saffron\n- Hotter pan' });
+    assert.match(client._recipes[0].note, /^My own words\.\n\nReader tips \(summarized from NYT Cooking's most helpful notes, \d{4}-\d\d-\d\d\):\n- Add saffron\n- Hotter pan$/);
+    await handlers.nyt_sync({ action: 'add_reader_tips', recipe_ids: ['1'], tips: 'Only one now' });
+    assert.match(client._recipes[0].note, /^My own words\.\n\nReader tips [^\n]*\n- Only one now$/);
+  });
+
+  it('add_reader_tips needs a synced recipe', async () => {
+    const r = await handlers.nyt_sync({ action: 'add_reader_tips', recipe_ids: ['4'], tips: 'x' });
+    assert.equal(r.isError, true);
+    assert.match(r.content[0].text, /Sync it first/);
   });
 });
