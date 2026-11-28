@@ -2,9 +2,9 @@ import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { makeSummarizer } from '../src/nyt/summarize.js';
 
-const reply = (text, status = 200) => async (url, init) => {
+const reply = (text, status = 200, stop_reason = 'end_turn') => async (url, init) => {
   reply.last = { url, init: { ...init, body: JSON.parse(init.body) } };
-  return { ok: status === 200, status, json: async () => ({ content: [{ type: 'text', text }] }), text: async () => 'bad key' };
+  return { ok: status === 200, status, json: async () => ({ content: [{ type: 'text', text }], stop_reason }), text: async () => 'bad key' };
 };
 
 describe('reader tips summarizer', () => {
@@ -26,5 +26,10 @@ describe('reader tips summarizer', () => {
     assert.equal(await makeSummarizer({ apiKey: 'k', fetchImpl: reply('NONE') })('X', [{ text: 'a', recommendedCount: 1 }]), null);
     assert.equal(await makeSummarizer({ apiKey: 'k', fetchImpl: reply('- y') })('X', []), null);
     await assert.rejects(makeSummarizer({ apiKey: 'k', fetchImpl: reply('', 401) })('X', [{ text: 'a', recommendedCount: 1 }]), /HTTP 401: bad key/);
+  });
+
+  it('drops an unfinished last tip when the reply hit the length limit', async () => {
+    const summarize = makeSummarizer({ apiKey: 'k', fetchImpl: reply('- One\n- Two\n- Thr', 200, 'max_tokens') });
+    assert.equal(await summarize('X', [{ text: 'a', recommendedCount: 1 }]), '- One\n- Two');
   });
 });

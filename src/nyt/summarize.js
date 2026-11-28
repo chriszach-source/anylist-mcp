@@ -27,13 +27,16 @@ export function makeSummarizer({ apiKey = process.env.ANTHROPIC_API_KEY, model =
       headers: { "x-api-key": apiKey, "anthropic-version": "2023-06-01", "content-type": "application/json" },
       body: JSON.stringify({
         model,
-        max_tokens: 600,
+        max_tokens: 1000,
         system: INSTRUCTIONS,
         messages: [{ role: "user", content: `Recipe: ${recipeName}\n\nMost helpful reader notes:\n${list}` }],
       }),
     });
     if (!res.ok) throw new Error(`Claude API returned HTTP ${res.status}: ${(await res.text()).slice(0, 200)}`);
-    const text = (await res.json()).content?.filter(b => b.type === "text").map(b => b.text).join("\n").trim() || "";
+    const data = await res.json();
+    let text = data.content?.filter(b => b.type === "text").map(b => b.text).join("\n").trim() || "";
+    // Cut off at the length limit: drop the unfinished last tip rather than save half a sentence.
+    if (data.stop_reason === "max_tokens") text = text.split("\n").slice(0, -1).join("\n").trim();
     return !text || text === "NONE" ? null : text;
   };
 }
