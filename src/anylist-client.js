@@ -939,6 +939,61 @@ class AnyListClient {
     }
   }
 
+  /**
+   * Add recipes to several existing collections with one account download and one request.
+   * @param {Object<string, string[]>} plan collection name → recipe names
+   * @returns {Promise<{added: Object<string, string[]>, missingCollections: string[], notFound: string[]}>}
+   */
+  async addRecipesToCollections(plan) {
+    if (!this.client) {
+      throw new Error('Not connected. Call connect() first.');
+    }
+    try {
+      const userData = await this.client._getUserData(true);
+      const recipeData = userData.recipeDataResponse;
+      const recipes = recipeData.recipes || [];
+      const pb = this.client.protobuf;
+      const operations = [];
+      const added = {};
+      const missingCollections = [];
+      const notFound = new Set();
+      for (const [collectionName, recipeNames] of Object.entries(plan)) {
+        const raw = (recipeData.recipeCollections || []).find(c => c.name && c.name.toLowerCase() === collectionName.toLowerCase());
+        if (!raw) { missingCollections.push(collectionName); continue; }
+        const inCollection = new Set(raw.recipeIds || []);
+        for (const rName of recipeNames) {
+          const r = recipes.find(r => r.name && r.name.toLowerCase() === rName.toLowerCase());
+          if (!r) { notFound.add(rName); continue; }
+          if (inCollection.has(r.identifier)) continue;
+          inCollection.add(r.identifier);
+          const op = new pb.PBRecipeOperation();
+          op.setMetadata({ operationId: uuid(), handlerId: 'add-recipes-to-collection', userId: this.client.uid });
+          op.setRecipeDataId(recipeData.recipeDataId);
+          op.setRecipeCollection(new pb.PBRecipeCollection({
+            identifier: raw.identifier,
+            timestamp: raw.timestamp,
+            name: raw.name,
+            recipeIds: [r.identifier],
+            collectionSettings: raw.collectionSettings,
+          }));
+          operations.push(op);
+          (added[raw.name] ||= []).push(r.name);
+        }
+      }
+      if (operations.length > 0) {
+        const ops = new pb.PBRecipeOperationList();
+        ops.setOperations(operations);
+        const form = new FormData();
+        form.append('operations', ops.toBuffer());
+        await this.client.client.post('data/user-recipe-data/update', { body: form });
+        console.error(`Added ${operations.length} recipe(s) to ${Object.keys(added).length} collection(s)`);
+      }
+      return { added, missingCollections, notFound: [...notFound] };
+    } catch (error) {
+      throw new Error(`Failed to add recipes to collections: ${error.message}`);
+    }
+  }
+
   async addRecipesToCollection(collectionName, recipeNames) {
     return this._changeRecipeCollection('add', collectionName, recipeNames);
   }

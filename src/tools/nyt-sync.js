@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { textResponse, errorResponse } from "./helpers.js";
 import NytCookingClient, { notesFromPage } from "../nyt/client.js";
-import { syncRecipeBox, COLLECTION_NAME, upsertReaderTips, findSyncedRecipe } from "../nyt/sync.js";
+import { syncRecipeBox, COLLECTION_NAME, upsertReaderTips, findSyncedRecipe, rebuildRecipe, backfillTags, fileIntoCollections } from "../nyt/sync.js";
 import { makeSummarizer } from "../nyt/summarize.js";
 import { nytIdFromUrl } from "../nyt/mapper.js";
 
@@ -70,11 +70,15 @@ export function register(server, getClient, store, { createNytClient = (creds) =
 - dry_run: Show how new Recipe Box recipes would look in AnyList, without saving
 - run: Add new Recipe Box recipes to AnyList
 - reader_notes: Fetch the most helpful public reader notes for up to 5 recipes ('recipe_ids'), most recommended first, for you to summarize
+- existing: List AnyList recipes that came from NYT before the sync (skipped by it), with the AnyList name next to NYT's, so renamed ones can be reviewed before a rebuild. No AnyList calls
+- rebuild: Overwrite those AnyList recipes ('recipe_ids', up to 10, only with the user's approval for each) with a fresh build from NYT; keeps the AnyList name and the old note at the end
+- tags: Count NYT tags across all recorded recipes (filling in missing tags from NYT first), to plan collections. No AnyList calls
+Recipes also go into any existing collection whose name matches one of their NYT tags, such as "Dessert" or "Soup".
 - add_reader_tips: Save your summary ('tips', one tip per line) for one synced recipe ('recipe_ids' with one id) as a "Reader tips" section at the end of its AnyList note. Replaces only an earlier Reader tips section; the rest of the note is kept
 When summarizing reader notes, keep tested changes and practical feedback (timing, amounts, substitutions, what worked), say how many readers backed a point when it matters, skip notes that only argue about authenticity, and paraphrase rather than quote.
 'limit' caps how many new recipes are processed (default 3); 'all' processes every new one; 'recipe_ids' targets specific NYT recipe ids. Credentials are entered at /setup/nyt on this server, never in chat.`,
     inputSchema: {
-      action: z.enum(["status", "inspect", "dry_run", "run", "reader_notes", "add_reader_tips"]).describe("The sync action"),
+      action: z.enum(["status", "inspect", "dry_run", "run", "reader_notes", "add_reader_tips", "existing", "rebuild", "tags"]).describe("The sync action"),
       limit: z.number().int().positive().optional().describe("Most new recipes to process (dry_run, run; default 3), or reader notes per recipe (reader_notes; default 8)"),
       all: z.boolean().optional().describe("Process every new recipe, ignoring limit (dry_run, run)"),
       recipe_ids: z.array(z.string()).optional().describe("NYT recipe ids or cooking.nytimes.com URLs (dry_run, run: only these; reader_notes: required, up to 5; add_reader_tips: exactly one)"),
@@ -129,6 +133,33 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
 
       const ids = recipe_ids?.map(v => nytIdFromUrl(v) || v.trim()).filter(Boolean);
 
+      if (action === "existing") {
+        const rows = [...store.getItems().values()].filter(i => i.status === "skipped_existing" || i.status === "skipped_name_conflict");
+        if (!rows.length) return textResponse("No earlier NYT imports recorded yet. They're recorded as the sync skips them.");
+        const same = rows.filter(r => r.status === "skipped_existing" && r.name?.toLowerCase() === r.anylistName?.toLowerCase());
+        const renamed = rows.filter(r => r.status === "skipped_existing" && r.name?.toLowerCase() !== r.anylistName?.toLowerCase());
+        const conflicts = rows.filter(r => r.status === "skipped_name_conflict");
+        const out = [];
+        if (renamed.length) out.push(`Renamed in AnyList (${renamed.length}), review before rebuilding:`, ...renamed.map(r => `- ${r.anylistName} (NYT: ${r.name}; id ${r.nytId})`), "");
+        if (same.length) out.push(`Same name as NYT (${same.length}):`, ...same.map(r => `- ${r.anylistName} (id ${r.nytId})`), "");
+        if (conflicts.length) out.push(`Same name but no NYT link in AnyList (${conflicts.length}); may be a different recipe:`, ...conflicts.map(r => `- ${r.anylistName} (NYT id ${r.nytId})`));
+        return textResponse(out.join("\n").trim());
+      }
+
+      if (action === "tags") {
+        const { filled, remaining } = await backfillTags({ nyt, store, ...(sleep ? { sleep } : {}) });
+        const counts = {};
+        for (const item of store.getItems().values()) {
+          for (const [cat, list] of Object.entries(item.tags || {})) for (const t of list) {
+            const key = `${cat}: ${t}`;
+            counts[key] = (counts[key] || 0) + 1;
+          }
+        }
+        const top = Object.entries(counts).sort((a, b) => b[1] - a[1]).slice(0, 80);
+        const out = [`Tags filled in for ${filled} recipes${remaining ? `; ${remaining} still missing (run tags again)` : ""}.`, "Most common NYT tags (category: tag, count):", ...top.map(([k, n]) => `- ${k}: ${n}`)];
+        return textResponse(out.join("\n"));
+      }
+
       if (action === "reader_notes") {
         if (!ids?.length) return errorResponse('Action "reader_notes" requires recipe_ids.');
         if (ids.length > 5) return errorResponse('Action "reader_notes" takes at most 5 recipe_ids at a time.');
@@ -153,6 +184,24 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
 
       const anylist = await getClient();
       await anylist.connect(null);
+
+      if (action === "rebuild") {
+        if (!ids?.length) return errorResponse('Action "rebuild" requires recipe_ids.');
+        if (ids.length > 10) return errorResponse('Action "rebuild" takes at most 10 recipe_ids at a time.');
+        const out = [];
+        for (const [i, id] of ids.entries()) {
+          if (i > 0) await wait(2000);
+          try {
+            const r = await rebuildRecipe({ anylist, nyt, store, nytId: id, summarize, ...(sleep ? { sleep } : {}) });
+            out.push(`- Rebuilt "${r.name}" from NYT's "${r.nytName}"${r.warning}`);
+          } catch (err) {
+            out.push(`- NYT ${id}: ${err.message}`);
+            if (/\b429\b/.test(err.message)) { out.push("Stopped on a rate limit."); break; }
+          }
+        }
+        out.push(`Collections: ${await fileIntoCollections({ anylist, store })}`);
+        return textResponse(out.join("\n"));
+      }
 
       if (action === "add_reader_tips") {
         if (ids?.length !== 1) return errorResponse('Action "add_reader_tips" requires exactly one recipe id in recipe_ids.');

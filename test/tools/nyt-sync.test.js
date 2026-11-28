@@ -212,19 +212,53 @@ describe('nyt_sync tool', () => {
   });
 
   it('files recipes a rate limit left out of the collection on the next run', async () => {
-    let calls = 0;
-    const realAdd = client.addRecipesToCollection.bind(client);
-    client.addRecipesToCollection = async (name, names) => {
-      calls++;
-      if (calls === 1) throw new Error('Failed to add recipes to collection: Response code 429 (Too Many Requests)');
-      return realAdd(name, names);
-    };
+    client._collectionsError = 'Response code 429 (Too Many Requests)';
     const first = await handlers.nyt_sync({ action: 'run', limit: 3 });
     assert.match(first.content[0].text, /Collection: not updated \(AnyList rate limit\); the next run will file these/);
-    assert.equal(calls, 1, 'one collection request per run');
-    client.addRecipesToCollection = realAdd;
+    client._collectionsError = null;
     const second = await handlers.nyt_sync({ action: 'run', limit: 1 });
-    assert.match(second.content[0].text, /Collection: NYT Cooking: filed 4/);
-    assert.equal(client._collections.find(c => c.name === 'NYT Cooking').recipeNames.length, 4);
+    assert.match(second.content[0].text, /Collection: NYT Cooking \+4/);
+    assert.equal(client._multiAddCalls, 2, 'one collection request per run');
   });
+
+  it('also files recipes into existing collections named like their NYT tags', async () => {
+    client._collections.push({ identifier: 'c-d', name: 'dessert', recipeCount: 0, recipeNames: [] });
+    client._collections.push({ identifier: 'c-s', name: 'Soup', recipeCount: 0, recipeNames: [] });
+    const r = await handlers.nyt_sync({ action: 'run', limit: 2 });
+    assert.match(r.content[0].text, /dessert \+2/);
+    assert.deepEqual(client._collections.find(c => c.name === 'dessert').recipeNames, ['Alpha', 'Beta']);
+    assert.equal(client._collections.find(c => c.name === 'Soup').recipeNames.length, 0);
+    assert.match(client._recipes[0].note, /NYT tags: Dessert/);
+  });
+
+  it('existing lists earlier imports, renamed ones first, without calling AnyList', async () => {
+    client._recipes.push({ name: 'My Alpha', sourceUrl: 'https://cooking.nytimes.com/recipes/1-alpha' });
+    client._recipes.push({ name: 'Beta', sourceUrl: 'https://cooking.nytimes.com/recipes/2-beta' });
+    await handlers.nyt_sync({ action: 'run', limit: 2 });
+    client.getRecipes = async () => { throw new Error('should not call AnyList'); };
+    const text = (await handlers.nyt_sync({ action: 'existing' })).content[0].text;
+    assert.match(text, /Renamed in AnyList \(1\)[^\n]*\n- My Alpha \(NYT: Alpha; id 1\)/);
+    assert.match(text, /Same name as NYT \(1\):\n- Beta \(id 2\)/);
+  });
+
+  it('rebuild overwrites an earlier import from NYT, keeps its name and old note, and files it', async () => {
+    client._recipes.push({ name: 'My Alpha', sourceUrl: 'https://cooking.nytimes.com/recipes/1-alpha', note: 'I halved the sugar.', ingredients: [] });
+    client._collections.push({ identifier: 'c-d', name: 'Dessert', recipeCount: 0, recipeNames: [] });
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    const r = await handlers.nyt_sync({ action: 'rebuild', recipe_ids: ['1'] });
+    assert.match(r.content[0].text, /Rebuilt "My Alpha" from NYT's "Alpha"/);
+    const mine = client._recipes.find(x => x.name === 'My Alpha');
+    assert.equal(mine.ingredients[0].name, 'eggs');
+    assert.match(mine.note, /Previous note \(kept when rebuilt from NYT, [\d-]+\):\nI halved the sugar\.$/);
+    assert.equal(store.items.get('1').status, 'synced');
+    assert.ok(client._collections.find(c => c.name === 'Dessert').recipeNames.includes('My Alpha'));
+  });
+
+  it('tags fills in missing tags and counts them', async () => {
+    store.items.set('9', { nytId: '9', name: 'Old', status: 'synced', anylistName: 'Old', tags: null });
+    const r = await handlers.nyt_sync({ action: 'tags' });
+    assert.match(r.content[0].text, /Tags filled in for 1 recipes/);
+    assert.match(r.content[0].text, /- Course: Dessert: 1/);
+  });
+
 });

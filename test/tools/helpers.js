@@ -211,6 +211,25 @@ export class MockAnyListClient {
     return { name: c.name, changed, unchanged, notFound };
   }
 
+  async addRecipesToCollections(plan) {
+    this._multiAddCalls = (this._multiAddCalls || 0) + 1;
+    if (this._collectionsError) throw new Error(this._collectionsError);
+    const added = {}, missingCollections = [], notFound = new Set();
+    for (const [name, recipeNames] of Object.entries(plan)) {
+      const c = this._collections.find(c => c.name.toLowerCase() === name.toLowerCase());
+      if (!c) { missingCollections.push(name); continue; }
+      for (const rName of recipeNames) {
+        const r = this._recipes.find(r => r.name.toLowerCase() === rName.toLowerCase());
+        if (!r) { notFound.add(rName); continue; }
+        if (c.recipeNames.includes(r.name)) continue;
+        c.recipeNames.push(r.name);
+        c.recipeCount = c.recipeNames.length;
+        (added[c.name] ||= []).push(r.name);
+      }
+    }
+    return { added, missingCollections, notFound: [...notFound] };
+  }
+
   async addRecipesToCollection(name, recipeNames) { return this._changeRecipeCollection(true, name, recipeNames); }
 
   async removeRecipesFromCollection(name, recipeNames) { return this._changeRecipeCollection(false, name, recipeNames); }
