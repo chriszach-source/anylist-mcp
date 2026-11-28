@@ -2,7 +2,7 @@
 // deletes or overwrites an AnyList recipe, and ignores recipes unsaved in NYT.
 
 import { mapNytRecipe, nytIdFromUrl } from "./mapper.js";
-import { NytAuthError, NytRateLimitError } from "./client.js";
+import { NytAuthError, NytRateLimitError, notesFromPage } from "./client.js";
 import { toIngredient, resolvePhoto } from "../tools/recipes.js";
 
 export const COLLECTION_NAME = "NYT Cooking";
@@ -68,7 +68,16 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     }
     try {
       if (index > 0) await sleep(delayMs);
-      const mapped = mapNytRecipe(await nyt.recipe(c.id));
+      const payload = await nyt.recipe(c.id);
+      // The recipe page carries the user's private notes; missing them shouldn't block the recipe.
+      let privateNotes = [];
+      try {
+        await sleep(delayMs);
+        privateNotes = notesFromPage(await nyt.recipePage(c.id)).privateNotes;
+      } catch (err) {
+        if (err instanceof NytAuthError || isRateLimit(err)) throw err;
+      }
+      const mapped = mapNytRecipe(payload, { privateNotes });
       if (names.has(mapped.name.toLowerCase())) {
         const row = { nytId: c.id, name: mapped.name, status: "skipped_name_conflict", anylistName: mapped.name, error: null };
         result.skipped.push({ ...row, reason: "an AnyList recipe already has this name; left it alone" });
@@ -94,7 +103,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
       });
       names.add(created.name.toLowerCase());
       store.recordItem({ nytId: c.id, name: mapped.name, status: "synced", anylistName: created.name, error: null });
-      result.added.push({ name: created.name, warning: photo.warning, nytNoteCount: mapped.nytNoteCount });
+      result.added.push({ name: created.name, nytId: c.id, warning: photo.warning });
     } catch (err) {
       if (err instanceof NytAuthError) { result.stoppedReason = err.message; break; }
       if (isRateLimit(err)) { result.stoppedReason = `Stopped on a rate limit: ${err.message} Try again later.`; break; }
@@ -118,4 +127,24 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     }
   }
   return result;
+}
+
+const TIPS_HEADER = "Reader tips (summarized from NYT Cooking's most helpful notes";
+const TIPS_SECTION = /Reader tips \(summarized from NYT Cooking's most helpful notes[^\n]*\n(?:- [^\n]*(?:\n|$))*/;
+
+/** Put a Reader tips section at the end of a note, replacing an earlier one; the rest is kept. */
+export function upsertReaderTips(note, tips, date = new Date().toISOString().slice(0, 10)) {
+  const bullets = String(tips).split("\n").map(l => l.trim().replace(/^[-*•]\s*/, "")).filter(Boolean).map(l => `- ${l}`);
+  if (bullets.length === 0) throw new Error("tips is empty.");
+  const section = `${TIPS_HEADER}, ${date}):\n${bullets.join("\n")}`;
+  const rest = (note || "").replace(TIPS_SECTION, "").trimEnd();
+  return rest ? `${rest}\n\n${section}` : section;
+}
+
+/** The AnyList recipe synced from an NYT id: from sync state, else by source URL. */
+export async function findSyncedRecipe(anylist, store, nytId) {
+  const row = store.getItems().get(String(nytId));
+  const recipes = await anylist.getRecipes();
+  if (row?.anylistName && recipes.some(r => r.name === row.anylistName)) return row.anylistName;
+  return recipes.find(r => nytIdFromUrl(r.sourceUrl) === String(nytId))?.name || null;
 }
