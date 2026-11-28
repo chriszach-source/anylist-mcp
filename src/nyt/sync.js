@@ -33,8 +33,9 @@ const isRateLimit = (err) => err instanceof NytRateLimitError || /\b429\b/.test(
  * @param {number} [opts.limit]  most new recipes to process; ignored when all is true
  * @param {boolean} [opts.all]   process every new recipe
  * @param {string[]} [opts.ids]  only these NYT recipe ids (must be saved, or not: no box check)
+ * @param {Function} [opts.summarize]  from makeSummarizer(); when set, reader tips go into each note
  */
-export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, sleep = defaultSleep, delayMs = 2000 }) {
+export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, summarize = null, sleep = defaultSleep, delayMs = 2000 }) {
   const result = { boxTotal: null, newCount: 0, previews: [], added: [], skipped: [], failed: [], stoppedReason: null, collection: null };
 
   const known = store.getItems();
@@ -69,22 +70,31 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     try {
       if (index > 0) await sleep(delayMs);
       const payload = await nyt.recipe(c.id);
-      // The recipe page carries the user's private notes; missing them shouldn't block the recipe.
-      let privateNotes = [];
+      // The recipe page carries reader notes and the user's private notes; missing them shouldn't block the recipe.
+      let pageNotes = { helpful: [], privateNotes: [] };
       try {
         await sleep(delayMs);
-        privateNotes = notesFromPage(await nyt.recipePage(c.id)).privateNotes;
+        pageNotes = notesFromPage(await nyt.recipePage(payload.url || c.id));
       } catch (err) {
         if (err instanceof NytAuthError || isRateLimit(err)) throw err;
       }
-      const mapped = mapNytRecipe(payload, { privateNotes });
+      const mapped = mapNytRecipe(payload, { privateNotes: pageNotes.privateNotes });
+      let tipsWarning = "";
+      if (summarize && pageNotes.helpful.length) {
+        try {
+          const tips = await summarize(mapped.name, pageNotes.helpful);
+          if (tips) { mapped.note = upsertReaderTips(mapped.note, tips); mapped.readerTips = true; }
+        } catch (err) {
+          tipsWarning = ` (reader tips skipped: ${err.message})`;
+        }
+      }
       if (names.has(mapped.name.toLowerCase())) {
         const row = { nytId: c.id, name: mapped.name, status: "skipped_name_conflict", anylistName: mapped.name, error: null };
         result.skipped.push({ ...row, reason: "an AnyList recipe already has this name; left it alone" });
         if (save) store.recordItem(row);
         continue;
       }
-      if (!save) { result.previews.push(mapped); continue; }
+      if (!save) { result.previews.push({ ...mapped, tipsWarning }); continue; }
 
       const photo = mapped.photoUrl ? await resolvePhoto(anylist, mapped.photoUrl) : { photoIds: [], photoUrls: [], warning: "" };
       const created = await anylist.createRecipe({
@@ -103,7 +113,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
       });
       names.add(created.name.toLowerCase());
       store.recordItem({ nytId: c.id, name: mapped.name, status: "synced", anylistName: created.name, error: null });
-      result.added.push({ name: created.name, nytId: c.id, warning: photo.warning });
+      result.added.push({ name: created.name, nytId: c.id, warning: photo.warning + tipsWarning, readerTips: Boolean(mapped.readerTips) });
     } catch (err) {
       if (err instanceof NytAuthError) { result.stoppedReason = err.message; break; }
       if (isRateLimit(err)) { result.stoppedReason = `Stopped on a rate limit: ${err.message} Try again later.`; break; }

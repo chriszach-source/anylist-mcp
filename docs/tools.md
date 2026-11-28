@@ -242,6 +242,8 @@ NYT Cooking has no official API; this reads the same JSON endpoints the site use
 
 How a recipe is mapped: NYT ingredient groups become ingredient headings; each ingredient's US amount goes in Quantity, the part before the first comma in Item, and the rest (prep, parentheticals, and the metric amount, such as `285 g`) in Note. Steps keep NYT's order, with step groups as `# ` headings. The note holds the byline, total time, NYT's introduction, and your own private NYT notes when the recipe page includes them. Nutrition, servings, times, source, and the main photo (uploaded into AnyList) are filled in.
 
+**Automatic reader tips:** when the server has an `ANTHROPIC_API_KEY` environment variable, `dry_run` and `run` send each recipe's most helpful reader notes (up to 15) to the Claude API (`ANTHROPIC_MODEL`, default `claude-haiku-5-5`) and add the summary as a Reader tips section at the end of the note. Without a key, or if the call fails, the recipe is still added and `reader_notes` plus `add_reader_tips` do the same by hand.
+
 Skipped without changes: a recipe whose NYT URL is already the source of an AnyList recipe, and a recipe whose name an AnyList recipe already has. Failed recipes are retried on the next run. A 429 from NYT or AnyList stops the run.
 
 ---

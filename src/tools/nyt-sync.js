@@ -2,6 +2,7 @@ import { z } from "zod";
 import { textResponse, errorResponse } from "./helpers.js";
 import NytCookingClient, { notesFromPage } from "../nyt/client.js";
 import { syncRecipeBox, COLLECTION_NAME, upsertReaderTips, findSyncedRecipe } from "../nyt/sync.js";
+import { makeSummarizer } from "../nyt/summarize.js";
 import { nytIdFromUrl } from "../nyt/mapper.js";
 
 // Top-level fields of a recipe fetched without signing in (2026-11-28). Anything else that shows
@@ -13,12 +14,19 @@ const STATUS_LABELS = { synced: "added to AnyList", skipped_existing: "already i
 function formatPreview(r) {
   const lines = [`### ${r.name}`];
   const facts = [r.servings && `Servings: ${r.servings}`, r.prepMinutes && `Prep: ${r.prepMinutes} min`, r.cookMinutes && `Cook: ${r.cookMinutes} min`,
-    `Photo: ${r.photoUrl ? "yes" : "none"}`, `Nutrition: ${r.nutrition ? "yes" : "none"}`, `My NYT notes: ${r.privateNoteCount}`].filter(Boolean);
+    `Photo: ${r.photoUrl ? "yes" : "none"}`, `Nutrition: ${r.nutrition ? "yes" : "none"}`, `My NYT notes: ${r.privateNoteCount}`,
+    `Reader tips: ${r.readerTips ? "yes" : "none"}${r.tipsWarning || ""}`].filter(Boolean);
   lines.push(facts.join(" | "));
   lines.push("Ingredients (quantity | item | note):");
   for (const i of r.ingredients) lines.push(i.heading ? `  [heading] ${i.name}` : `  - ${i.quantity || "—"} | ${i.name} | ${i.note || ""}`);
   lines.push(`Steps: ${r.steps.length}${r.steps.some(s => s.startsWith("# ")) ? " (with headings)" : ""}`);
-  if (r.note) lines.push(`Note: ${r.note.length > 300 ? `${r.note.slice(0, 300)}…` : r.note}`);
+  if (r.note) {
+    // Show the whole Reader tips section; trim only the text before it.
+    const at = r.note.indexOf("Reader tips (");
+    const head = at === -1 ? r.note : r.note.slice(0, at).trimEnd();
+    lines.push(`Note: ${head.length > 300 ? `${head.slice(0, 300)}…` : head}`);
+    if (at !== -1) lines.push(r.note.slice(at));
+  }
   return lines.join("\n");
 }
 
@@ -33,7 +41,8 @@ function formatResult(result, save) {
     out.push("", `Added to AnyList (${result.added.length}):`);
     for (const a of result.added) out.push(`- ${a.name} (NYT ${a.nytId})${a.warning}`);
     out.push(`Collection: ${result.collection}`);
-    out.push(`To add reader tips, call reader_notes with recipe_ids [${result.added.map(a => `"${a.nytId}"`).join(", ")}].`);
+    const withoutTips = result.added.filter(a => !a.readerTips);
+    if (withoutTips.length) out.push(`No reader tips saved for ${withoutTips.length}. To add them by hand, call reader_notes with recipe_ids [${withoutTips.map(a => `"${a.nytId}"`).join(", ")}].`);
   }
   if (result.skipped.length) {
     out.push("", `Skipped (${result.skipped.length}):`);
@@ -51,7 +60,7 @@ function formatResult(result, save) {
  * HTTP mode only: needs per-user NYT credentials and sync state.
  * @param {object} store  from db.nytStoreFor(userId)
  */
-export function register(server, getClient, store, { createNytClient = (creds) => new NytCookingClient(creds), sleep } = {}) {
+export function register(server, getClient, store, { createNytClient = (creds) => new NytCookingClient(creds), sleep, summarize = makeSummarizer() } = {}) {
   const wait = sleep || ((ms) => new Promise(r => setTimeout(r, ms)));
   server.registerTool("nyt_sync", {
     title: "NYT Cooking Sync",
@@ -156,7 +165,7 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
         return textResponse(`Added reader tips to "${name}".`);
       }
       const save = action === "run";
-      const result = await syncRecipeBox({ anylist, nyt, store, save, limit: limit || 3, all: Boolean(all), ids, ...(sleep ? { sleep } : {}) });
+      const result = await syncRecipeBox({ anylist, nyt, store, save, limit: limit || 3, all: Boolean(all), ids, summarize, ...(sleep ? { sleep } : {}) });
       const text = formatResult(result, save);
       return result.stoppedReason && !result.added.length && !result.previews.length ? errorResponse(text) : textResponse(text);
     } catch (error) {

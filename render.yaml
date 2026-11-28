@@ -37,3 +37,6 @@ services:
         sync: false
       - key: ANYLIST_SESSION_IDLE_MINUTES
         value: "30"
+      # Optional: Claude API key for automatic NYT reader tips (nyt_sync). Set it in the dashboard.
+      - key: ANTHROPIC_API_KEY
+        sync: false
