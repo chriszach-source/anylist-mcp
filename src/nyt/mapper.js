@@ -60,6 +60,11 @@ function splitItem(rest) {
 /** Parse one plain ingredient line into { quantity, name, note }. */
 export function parseIngredientLine(line) {
   const text = plainText(line);
+  const bare = text.match(/^(a\s+)?(pinch|dash)(?:\s+of)?\s+/i); // "Pinch ground nutmeg"
+  if (bare) {
+    const { item, note } = splitItem(text.slice(bare[0].length));
+    if (item) return { quantity: bare[2].toLowerCase(), name: item, note };
+  }
   const m = text.match(QTY_RE);
   const quantity = m ? [m[1], m[2]?.trim(), m[3], m[4], m[5]?.trim()].filter(Boolean).join(" ").replace(/\s+\//, "/") : "";
   const rest = m ? text.slice(m[0].length) : text;
@@ -87,6 +92,12 @@ function mapIngredients(parts, metricParts) {
     if (group?.name && plainText(group.name)) out.push({ name: headingText(group.name), heading: true });
     (group?.ingredients || []).forEach((ing, ii) => {
       const parsed = parseIngredientLine(joinQuantity(ing.display_quantity, ing.display_text));
+      // "1 cup/140 grams": grams go in Quantity and the volume in the note.
+      const dual = parsed.quantity.match(new RegExp(String.raw`^(.+?)\/(${NUM})\s*(?:grams?|g)$`, "i"));
+      if (dual) {
+        parsed.quantity = `${dual[2]} g`;
+        parsed.note = [dual[1].trim(), parsed.note].filter(Boolean).join("; ");
+      }
       const metric = metricAmount(metricParts?.[gi]?.ingredients?.[ii]?.display_text);
       const notes = [parsed.note];
       // Skip when the quantity already carries a metric amount ("1 cup/227 grams").
@@ -137,11 +148,10 @@ export function pickImage(image) {
   return crops.filter(c => c.url).sort((a, b) => (b.width || 0) - (a.width || 0))[0]?.url || null;
 }
 
-// The recipe JSON's `notes` field: shape unconfirmed (empty when not signed in), so read strings or
-// objects with a text-like field.
+// The recipe JSON's `notes` field holds NYT's own tips, as [{ description }] (checked 2026-11-28).
 function noteTexts(notes) {
   if (!Array.isArray(notes)) return [];
-  return notes.map(n => plainText(typeof n === "string" ? n : n?.content ?? n?.text ?? n?.body ?? n?.note ?? ""))
+  return notes.map(n => plainText(typeof n === "string" ? n : n?.description ?? n?.content ?? n?.text ?? ""))
     .filter(Boolean);
 }
 
@@ -152,13 +162,11 @@ const minutes = (t) => {
 
 /**
  * @param {object} payload NYT recipe JSON
- * @param {{privateNotes?: string[]}} [extra] the user's own notes, from the recipe page
  * @returns {{nytId: string, name: string, ingredients: object[], steps: string[], note: string,
  *   sourceName: string, sourceUrl: string, prepMinutes: number|null, cookMinutes: number|null,
- *   servings: string|null, photoUrl: string|null, nutrition: string|null, nytNoteCount: number,
- *   privateNoteCount: number}}
+ *   servings: string|null, photoUrl: string|null, nutrition: string|null, tipCount: number}}
  */
-export function mapNytRecipe(payload, { privateNotes = [] } = {}) {
+export function mapNytRecipe(payload) {
   if (!payload || !payload.name) throw new Error("Unexpected NYT recipe payload (no name).");
   const byline = payload.content_attribution?.primary_byline?.names?.join(", ") || payload.byline || "";
   const nytNotes = noteTexts(payload.notes);
@@ -168,9 +176,7 @@ export function mapNytRecipe(payload, { privateNotes = [] } = {}) {
   if (totalDisplay) noteParts.push(`Total time: ${totalDisplay}`);
   const topnote = plainText(payload.topnote?.content ?? payload.topnote ?? "");
   if (topnote) noteParts.push(topnote);
-  if (nytNotes.length) noteParts.push(`NYT notes:\n${nytNotes.map(n => `- ${n}`).join("\n")}`);
-  const mine = privateNotes.map(plainText).filter(Boolean);
-  if (mine.length) noteParts.push(`My NYT notes:\n${mine.map(n => `- ${n}`).join("\n")}`);
+  if (nytNotes.length) noteParts.push(`${nytNotes.length === 1 ? "Tip" : "Tips"}:\n${nytNotes.map(n => `- ${n}`).join("\n")}`);
   return {
     nytId: String(payload.id),
     name: plainText(payload.name),
@@ -184,8 +190,7 @@ export function mapNytRecipe(payload, { privateNotes = [] } = {}) {
     servings: plainText(payload.yield || "") || null,
     photoUrl: pickImage(payload.image),
     nutrition: mapNutrition(payload.nutritional_information),
-    nytNoteCount: nytNotes.length,
-    privateNoteCount: mine.length,
+    tipCount: nytNotes.length,
   };
 }
 

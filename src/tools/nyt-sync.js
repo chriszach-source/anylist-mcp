@@ -6,7 +6,7 @@ import { makeSummarizer } from "../nyt/summarize.js";
 import { nytIdFromUrl } from "../nyt/mapper.js";
 
 // Top-level fields of a recipe fetched without signing in (2026-11-28). Anything else that shows
-// up when signed in is reported by inspect, to find where private notes live.
+// up when signed in is reported by inspect.
 const ANONYMOUS_RECIPE_KEYS = new Set(["id", "byline", "name", "url", "uuid", "published_at", "type", "plan_id", "yield", "content_attribution", "cooking_time", "kicker", "user_relationship", "rank", "has_video", "image", "avg_rating", "num_ratings", "attribution", "updated_at", "topnote", "suggestions", "tag_categories", "video", "parts", "part_metrics", "directions", "direction_metrics", "related_articles", "notes", "nutritional_information", "scaled_yields", "scaled_parts", "scaled_part_metrics", "scaled_directions", "scaled_direction_metrics", "hands_free", "rating", "cook_time", "prep_time", "vertical_video", "collection_ids", "rights_category", "adapt_eligible", "user_relationship_ids"]);
 
 const STATUS_LABELS = { synced: "added to AnyList", skipped_existing: "already in AnyList", skipped_name_conflict: "skipped (name taken in AnyList)", failed: "failed (retried next run)" };
@@ -14,7 +14,7 @@ const STATUS_LABELS = { synced: "added to AnyList", skipped_existing: "already i
 function formatPreview(r) {
   const lines = [`### ${r.name}`];
   const facts = [r.servings && `Servings: ${r.servings}`, r.prepMinutes && `Prep: ${r.prepMinutes} min`, r.cookMinutes && `Cook: ${r.cookMinutes} min`,
-    `Photo: ${r.photoUrl ? "yes" : "none"}`, `Nutrition: ${r.nutrition ? "yes" : "none"}`, `My NYT notes: ${r.privateNoteCount}`,
+    `Photo: ${r.photoUrl ? "yes" : "none"}`, `Nutrition: ${r.nutrition ? "yes" : "none"}`, `NYT tips: ${r.tipCount}`,
     `Reader tips: ${r.readerTips ? "yes" : "none"}${r.tipsWarning || ""}`].filter(Boolean);
   lines.push(facts.join(" | "));
   lines.push("Ingredients (quantity | item | note):");
@@ -113,14 +113,13 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
           lines.push("", `Signed-in recipe check (${recipe.name}):`,
             `- Fields not seen when signed out: ${extra.length ? extra.join(", ") : "none"}`,
             `- user_relationship: ${JSON.stringify(recipe.user_relationship)}`,
-            `- notes: ${notes.length} entr${notes.length === 1 ? "y" : "ies"}${notes[0] ? `; first: ${JSON.stringify(notes[0]).slice(0, 300)}` : ""}`,
+            `- NYT tips: ${notes.length}`,
             `- Photo: ${recipe.image?.crops?.length ? "yes" : "no"} | Nutrition: ${recipe.nutritional_information?.length ? "yes" : "no"} | Metric amounts: ${recipe.part_metrics?.length ? "yes" : "no"}`);
           for (const k of extra) lines.push(`  - ${k}: ${JSON.stringify(recipe[k]).slice(0, 300)}`);
           try {
             const page = await nyt.recipePage(items[0].id);
-            const notes = notesFromPage(page);
-            lines.push(`- Recipe page: ${notes.helpfulTotal} helpful reader notes; NYT counts ${notes.privateCount ?? "?"} private notes of yours here, and ${notes.privateNotes.length} were found in the page data`,
-              `- Recipe page data fields: ${Object.keys(page).join(", ")}`);
+            const readerNotes = notesFromPage(page);
+            lines.push(`- Recipe page: ${readerNotes.helpfulTotal} helpful reader notes`);
           } catch (err) {
             lines.push(`- Recipe page check failed: ${err.message}`);
           }
