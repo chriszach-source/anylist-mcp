@@ -1,7 +1,7 @@
 // One sync pass from the NYT Cooking Recipe Box into AnyList. Add-only: never
 // deletes or overwrites an AnyList recipe, and ignores recipes unsaved in NYT.
 
-import { mapNytRecipe, nytIdFromUrl } from "./mapper.js";
+import { mapNytRecipe, nytIdFromUrl, plainText } from "./mapper.js";
 import { NytAuthError, NytRateLimitError, notesFromPage } from "./client.js";
 import { toIngredient, resolvePhoto } from "../tools/recipes.js";
 
@@ -86,9 +86,13 @@ export async function rebuildRecipe({ anylist, nyt, store, nytId, summarize = nu
     if (err instanceof NytAuthError || isRateLimit(err)) throw err;
     tipsWarning = ` (reader tips skipped: ${err.message})`;
   }
-  const old = (await anylist.getRecipeDetails(name)).note?.trim();
+  let old = (await anylist.getRecipeDetails(name)).note?.trim() || "";
+  old = old.replace(/\n*Previous note \(kept when rebuilt from NYT[^\n]*\n[\s\S]*$/, "").trim(); // from an earlier rebuild
+  const words = (t) => plainText(t).toLowerCase().replace(/[^a-z0-9/ ]+/g, " ").replace(/\s+/g, " ").trim();
+  // Keep the old note only if it says something the new one doesn't (importers copy NYT's intro).
+  const keepOld = old && !words(mapped.note).includes(words(old)) && !words(mapped.note).includes(words(old.replace(/^Previous note[^\n]*\n/, "")));
   const date = new Date().toISOString().slice(0, 10);
-  const note = old ? `${mapped.note}\n\nPrevious note (kept when rebuilt from NYT, ${date}):\n${old}` : mapped.note;
+  const note = keepOld ? `${mapped.note}\n\nPrevious note (kept when rebuilt from NYT, ${date}):\n${old}` : mapped.note;
   const photo = mapped.photoUrl ? await resolvePhoto(anylist, mapped.photoUrl) : { photoIds: [], photoUrls: [], warning: "" };
   await anylist.updateRecipe(name, {
     ingredients: mapped.ingredients.map(toIngredient),

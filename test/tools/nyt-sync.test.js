@@ -271,4 +271,13 @@ describe('nyt_sync tool', () => {
     const again = await handlers.nyt_sync({ action: 'run', limit: 1 });
     assert.match(again.content[0].text, /Dessert \+3/);
   });
+
+  it("rebuild drops an old note that only repeats NYT's text", async () => {
+    const payload = recipePayload('1', 'Alpha');
+    nyt.recipe = async () => ({ ...payload, topnote: { content: 'Always use 2/3 cup here.' } });
+    client._recipes.push({ name: 'My Alpha', sourceUrl: 'https://cooking.nytimes.com/recipes/1-alpha', note: 'Use ⅔ cup', ingredients: [] });
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    await handlers.nyt_sync({ action: 'rebuild', recipe_ids: ['1'] });
+    assert.doesNotMatch(client._recipes.find(x => x.name === 'My Alpha').note, /Previous note/);
+  });
 });
