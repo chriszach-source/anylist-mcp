@@ -18,7 +18,8 @@ class FakeNyt {
     this.box = box; this.failIds = failIds; this.authFail = authFail; this.rateLimitIds = rateLimitIds; this.fetched = [];
     this.privateNotes = privateNotes; this.helpful = helpful;
   }
-  async recipePage(id) {
+  async recipePage(idOrUrl) {
+    const id = String(idOrUrl).match(/recipes\/(\d+)/)?.[1] || String(idOrUrl);
     const notes = (this.helpful[id] || []).map((text, i) => ({ text, recommendedCount: 10 - i, status: 'approved', type: 'comment' }));
     const page = { scoopRecipe: { title: `Page ${id}` }, helpfulNotes: JSON.stringify({ notes, totals: { helpful: notes.length, private: (this.privateNotes[id] || []).length } }) };
     if (this.privateNotes[id]) page.privateNotes = JSON.stringify({ notes: this.privateNotes[id].map(text => ({ text, type: 'private' })) });
@@ -45,12 +46,12 @@ function makeStore(creds = { cookie: 'c', userId: '1', updatedAt: 1795000000 }) 
 
 describe('nyt_sync tool', () => {
   let client, handlers, store, nyt;
-  const setup = (box, opts, storeCreds) => {
+  const setup = (box, opts, storeCreds, summarize = null) => {
     client = new MockAnyListClient();
     store = makeStore(storeCreds);
     nyt = new FakeNyt(box, opts);
     const { server, handlers: h } = createMockServer();
-    register(server, () => Promise.resolve(client), store, { createNytClient: () => nyt, sleep: async () => {} });
+    register(server, () => Promise.resolve(client), store, { createNytClient: () => nyt, sleep: async () => {}, summarize });
     handlers = h;
   };
   const box3 = [{ id: '1', name: 'Alpha' }, { id: '2', name: 'Beta' }, { id: '3', name: 'Gamma' }, { id: '4', name: 'Delta' }];
@@ -192,5 +193,23 @@ describe('nyt_sync tool', () => {
     const r = await handlers.nyt_sync({ action: 'add_reader_tips', recipe_ids: ['4'], tips: 'x' });
     assert.equal(r.isError, true);
     assert.match(r.content[0].text, /Sync it first/);
+  });
+
+  it('adds reader tips from the summarizer during run and dry_run', async () => {
+    const seen = [];
+    setup(box3, { helpful: { '1': ['Add saffron.'] } }, undefined, async (name, notes) => { seen.push([name, notes.length]); return '- Several readers added saffron'; });
+    const preview = await handlers.nyt_sync({ action: 'dry_run', limit: 1 });
+    assert.match(preview.content[0].text, /Reader tips: yes/);
+    assert.match(preview.content[0].text, /- Several readers added saffron/);
+    await handlers.nyt_sync({ action: 'run', limit: 2 });
+    assert.match(client._recipes[0].note, /Reader tips \(summarized[^\n]*\n- Several readers added saffron$/);
+    assert.deepEqual(seen, [['Alpha', 1], ['Alpha', 1]]); // Beta has no helpful notes, so no API call
+  });
+
+  it('still adds the recipe when the summarizer fails', async () => {
+    setup(box3, { helpful: { '1': ['x'] } }, undefined, async () => { throw new Error('Claude API returned HTTP 401'); });
+    const r = await handlers.nyt_sync({ action: 'run', limit: 1 });
+    assert.equal(client._recipes.length, 1);
+    assert.match(r.content[0].text, /reader tips skipped: Claude API returned HTTP 401/);
   });
 });

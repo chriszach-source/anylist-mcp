@@ -62,10 +62,12 @@ export default class NytCookingClient {
    * The recipe web page's embedded data (Next.js pageProps). It carries the reader notes
    * (helpfulNotes, allNotes) that the JSON endpoint lacks, and with the cookie, the user's own.
    */
-  async recipePage(id) {
+  async recipePage(idOrUrl) {
+    // The page lives at /recipes/{id}-{slug}; the bare id 404s, so look the URL up when given an id.
+    const url = /^\d+$/.test(String(idOrUrl)) ? (await this.recipe(idOrUrl)).url : String(idOrUrl);
     const headers = { "user-agent": HEADERS["user-agent"], accept: "text/html" };
     if (this.cookie) headers.cookie = `NYT-S=${this.cookie}`;
-    const res = await this.fetch(new URL(`/recipes/${encodeURIComponent(id)}`, SITE), { headers });
+    const res = await this.fetch(new URL(url, SITE), { headers });
     if (res.status === 429) throw new NytRateLimitError("NYT Cooking returned 429 Too Many Requests.");
     if (!res.ok) throw new Error(`NYT Cooking recipe page returned HTTP ${res.status}.`);
     const match = (await res.text()).match(/<script id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/);
