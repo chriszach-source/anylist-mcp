@@ -216,6 +216,33 @@ Organize recipes into named collections.
 
 ---
 
+## `nyt_sync` (HTTP server only)
+
+Copies recipes saved in your NYT Cooking Recipe Box into AnyList. Add-only: it never deletes or overwrites an AnyList recipe, and recipes you unsave in NYT stay in AnyList. Every recipe it adds also goes into the **NYT Cooking** collection (created on first use).
+
+NYT Cooking has no official API; this reads the same JSON endpoints the site uses, with your own signed-in cookie. Check NYT's terms of service before using it.
+
+**Connect first:** sign in to the server and open `/setup/nyt`. Paste the `NYT-S` cookie from a browser signed in to cooking.nytimes.com, and your numeric NYT user id (the `regi_id` digits). The server checks them against your Recipe Box, then stores both encrypted with `SERVER_SECRET_KEY`. Repeat when the cookie expires.
+
+| Action | What it does |
+|--------|--------------|
+| `status` | Connected or not, and counts of recipes added, skipped, and failed |
+| `inspect` | Checks the cookie, reads one Recipe Box page and one signed-in recipe, and lists the fields that came back. Writes nothing |
+| `dry_run` | Shows how new Recipe Box recipes would look in AnyList (quantity, item, and note per ingredient). Writes nothing |
+| `run` | Adds new Recipe Box recipes to AnyList |
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `limit` | number | Most new recipes to process (default 3) |
+| `all` | boolean | Process every new recipe |
+| `recipe_ids` | string[] | Only these NYT recipe ids or cooking.nytimes.com URLs |
+
+How a recipe is mapped: NYT ingredient groups become ingredient headings; each ingredient's US amount goes in Quantity, the part before the first comma in Item, and the rest (prep, parentheticals, and the metric amount, such as `285 g`) in Note. Steps keep NYT's order, with step groups as `# ` headings. The note holds the byline, total time, and NYT's introduction. Nutrition, servings, times, source, and the main photo (uploaded into AnyList) are filled in.
+
+Skipped without changes: a recipe whose NYT URL is already the source of an AnyList recipe, and a recipe whose name an AnyList recipe already has. Failed recipes are retried on the next run. A 429 from NYT or AnyList stops the run.
+
+---
+
 ## Typical multi-step interaction
 
 1. **Browse recipes** — `recipes` → `list`

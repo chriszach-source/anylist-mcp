@@ -12,11 +12,12 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 
-import { getDb, loadAllowedEmails, deleteExpiredTokens } from "./db.js";
+import { getDb, loadAllowedEmails, deleteExpiredTokens, nytStoreFor } from "./db.js";
 import { getOrCreateSession } from "./session-manager.js";
 import oauthRouter, { requireBearerToken } from "./auth/oauth.js";
 import onboardingRouter from "./onboarding.js";
 import { registerAllTools } from "../tools/index.js";
+import { register as registerNytSync } from "../tools/nyt-sync.js";
 import { isGoogleEnabled } from "./auth/providers/google.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -145,6 +146,8 @@ const mcpSessions = new Map(); // sessionId → { server, transport }
 function createMcpServer(userId) {
   const mcpServer = new McpServer({ name: "anylist-mcp-server", version: "1.9.0" });
   registerAllTools(mcpServer, () => getOrCreateSession(userId));
+  // NYT Cooking sync needs per-user credentials and state, so it exists only in HTTP mode.
+  registerNytSync(mcpServer, () => getOrCreateSession(userId), nytStoreFor(userId));
   return mcpServer;
 }
 
