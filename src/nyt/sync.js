@@ -6,6 +6,8 @@ import { NytAuthError, NytRateLimitError, notesFromPage } from "./client.js";
 import { toIngredient, resolvePhoto } from "../tools/recipes.js";
 
 export const COLLECTION_NAME = "NYT Cooking";
+// NYT tags that file into a differently named collection (lowercase): tag → collection.
+const TAG_ALIASES = { stew: "soup" };
 const PAGE_SIZE = 48;
 const defaultSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -59,7 +61,7 @@ async function planCollections({ anylist, store }) {
     const have = new Set((col.recipeNames || []).map(n => n.toLowerCase()));
     const want = synced.filter(i => !have.has(i.anylistName.toLowerCase()) && (
       key === COLLECTION_NAME.toLowerCase() ||
-      Object.values(i.tags || {}).flat().some(t => t.toLowerCase() === key)
+      Object.values(i.tags || {}).flat().some(t => (TAG_ALIASES[t.toLowerCase()] || t.toLowerCase()) === key || t.toLowerCase() === key)
     )).map(i => i.anylistName);
     if (want.length) plan[col.name] = want;
   }

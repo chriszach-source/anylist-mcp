@@ -297,4 +297,12 @@ describe('nyt_sync tool', () => {
     const r = await handlers.nyt_sync({ action: 'run', limit: 1 });
     assert.match(r.content[0].text, /Sample reader tips:\nAlpha:\n  - Tip one\n  - Tip two/);
   });
+
+  it('files Stew-tagged recipes into Soup', async () => {
+    client._collections.push({ identifier: 'c-s', name: 'Soup', recipeCount: 0, recipeNames: [] });
+    const payload = recipePayload('1', 'Alpha');
+    nyt.recipe = async (id) => ({ ...recipePayload(id, `R${id}`), tag_categories: [{ name: 'Dish Type', tags: id === '1' ? ['Stew'] : ['Salad'] }] });
+    await handlers.nyt_sync({ action: 'run', limit: 2 });
+    assert.deepEqual(client._collections.find(c => c.name === 'Soup').recipeNames, ['R1']);
+  });
 });
