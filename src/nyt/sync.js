@@ -87,10 +87,13 @@ export async function rebuildRecipe({ anylist, nyt, store, nytId, summarize = nu
     tipsWarning = ` (reader tips skipped: ${err.message})`;
   }
   let old = (await anylist.getRecipeDetails(name)).note?.trim() || "";
-  old = old.replace(/\n*Previous note \(kept when rebuilt from NYT[^\n]*\n[\s\S]*$/, "").trim(); // from an earlier rebuild
+  // A note this tool wrote (it has the "NYT tags:" line) is replaced whole; only the user's own
+  // note it kept from an earlier rebuild carries over.
+  const kept = old.match(/\n*Previous note \(kept when rebuilt from NYT[^\n]*\n([\s\S]*)$/);
+  if (/^NYT tags: /m.test(old)) old = kept ? kept[1].trim() : "";
   const words = (t) => plainText(t).toLowerCase().replace(/[^a-z0-9/ ]+/g, " ").replace(/\s+/g, " ").trim();
   // Keep the old note only if it says something the new one doesn't (importers copy NYT's intro).
-  const keepOld = old && !words(mapped.note).includes(words(old)) && !words(mapped.note).includes(words(old.replace(/^Previous note[^\n]*\n/, "")));
+  const keepOld = old && !words(mapped.note).includes(words(old));
   const date = new Date().toISOString().slice(0, 10);
   const note = keepOld ? `${mapped.note}\n\nPrevious note (kept when rebuilt from NYT, ${date}):\n${old}` : mapped.note;
   const photo = mapped.photoUrl ? await resolvePhoto(anylist, mapped.photoUrl) : { photoIds: [], photoUrls: [], warning: "" };

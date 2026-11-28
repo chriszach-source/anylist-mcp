@@ -280,4 +280,15 @@ describe('nyt_sync tool', () => {
     await handlers.nyt_sync({ action: 'rebuild', recipe_ids: ['1'] });
     assert.doesNotMatch(client._recipes.find(x => x.name === 'My Alpha').note, /Previous note/);
   });
+
+  it('a second rebuild replaces its own note and carries over only the user note', async () => {
+    client._recipes.push({ name: 'My Alpha', sourceUrl: 'https://cooking.nytimes.com/recipes/1-alpha', note: 'I halved the sugar.', ingredients: [] });
+    await handlers.nyt_sync({ action: 'run', limit: 1 });
+    await handlers.nyt_sync({ action: 'rebuild', recipe_ids: ['1'] });
+    await handlers.nyt_sync({ action: 'rebuild', recipe_ids: ['1'] });
+    const note = client._recipes.find(x => x.name === 'My Alpha').note;
+    assert.equal((note.match(/NYT tags:/g) || []).length, 1);
+    assert.equal((note.match(/Previous note/g) || []).length, 1);
+    assert.match(note, /I halved the sugar\.$/);
+  });
 });
