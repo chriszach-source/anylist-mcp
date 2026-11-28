@@ -6,14 +6,14 @@ import { normalizeRecipe } from "../recipe-normalizer.js";
 const toMinutes = (seconds) => Math.round(seconds / 60);
 const toSeconds = (minutes) => Math.round(minutes * 60);
 // Store the photo in AnyList itself so it can't break; if that fails, keep the link and say so.
-const resolvePhoto = async (client, url) => {
+export const resolvePhoto = async (client, url) => {
   try {
     return { photoIds: [await client.uploadPhotoFromUrl(url)], photoUrls: [], warning: '' };
   } catch (error) {
     return { photoIds: [], photoUrls: [url], warning: ` (photo could not be uploaded to AnyList: ${error.message}; saved as a link instead)` };
   }
 };
-const toIngredient = (i) => {
+export const toIngredient = (i) => {
   if (i.heading) {
     return { name: i.name, quantity: null, note: null, isHeading: true, rawIngredient: i.name };
   }

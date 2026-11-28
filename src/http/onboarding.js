@@ -1,6 +1,7 @@
 import { Router } from "express";
 import AnyListClient from "../anylist-client.js";
-import { upsertAnyListCredentials, getAnyListCredentials } from "./db.js";
+import { upsertAnyListCredentials, getAnyListCredentials, getNytCredentials, upsertNytCredentials } from "./db.js";
+import NytCookingClient, { parseUserId } from "../nyt/client.js";
 import { evictSession } from "./session-manager.js";
 
 const router = Router();
@@ -67,6 +68,38 @@ router.post("/setup", async (req, res) => {
     return res.redirect("/oauth/consent");
   }
   res.redirect("/setup?saved=1");
+});
+
+// GET /setup/nyt — show the NYT Cooking credentials form
+router.get("/setup/nyt", (req, res) => {
+  if (!req.session.userId) return res.redirect("/login");
+  const existing = getNytCredentials(req.session.userId);
+  res.render("nyt-setup", {
+    connected: Boolean(existing),
+    prefillUserId: existing ? existing.userId : "",
+    error: req.session.nytSetupError || null,
+    saved: req.query.saved === "1",
+  });
+  delete req.session.nytSetupError;
+});
+
+// POST /setup/nyt — verify the cookie against the Recipe Box, then save it encrypted
+router.post("/setup/nyt", async (req, res) => {
+  if (!req.session.userId) return res.redirect("/login");
+  const cookie = String(req.body?.nyt_cookie || "").trim().replace(/^NYT-S=/, "");
+  const nytUserId = parseUserId(req.body?.nyt_user_id);
+  if (!cookie || !nytUserId) {
+    req.session.nytSetupError = "Both the NYT-S cookie and a numeric NYT user id are required.";
+    return res.redirect("/setup/nyt");
+  }
+  try {
+    await new NytCookingClient({ cookie, userId: nytUserId }).recipeBox(1, 1);
+  } catch (err) {
+    req.session.nytSetupError = `NYT Cooking did not accept these: ${err.message}`;
+    return res.redirect("/setup/nyt");
+  }
+  upsertNytCredentials(req.session.userId, { cookie, nytUserId });
+  res.redirect("/setup/nyt?saved=1");
 });
 
 export default router;

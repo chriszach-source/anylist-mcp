@@ -41,6 +41,24 @@ function migrate(db) {
       redirect_uri TEXT,
       created_at   INTEGER NOT NULL DEFAULT (unixepoch())
     );
+
+    CREATE TABLE IF NOT EXISTS nyt_credentials (
+      user_id          TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      encrypted_cookie TEXT NOT NULL,
+      encrypted_regi   TEXT NOT NULL,
+      updated_at       INTEGER NOT NULL DEFAULT (unixepoch())
+    );
+
+    CREATE TABLE IF NOT EXISTS nyt_sync_items (
+      user_id      TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      nyt_id       TEXT NOT NULL,
+      name         TEXT,
+      status       TEXT NOT NULL,
+      anylist_name TEXT,
+      error        TEXT,
+      updated_at   INTEGER NOT NULL DEFAULT (unixepoch()),
+      PRIMARY KEY (user_id, nyt_id)
+    );
   `);
 
   // Additive migrations — safe to run on existing DBs
@@ -199,6 +217,44 @@ export function upsertAnyListCredentials(userId, { username, password, defaultLi
       default_list   = excluded.default_list,
       updated_at     = unixepoch()
   `).run(userId, encrypt(username), encrypt(password), defaultListName || null);
+}
+
+// ── NYT Cooking sync ──────────────────────────────────────────────────────────
+
+export function getNytCredentials(userId) {
+  const row = getDb().prepare("SELECT * FROM nyt_credentials WHERE user_id = ?").get(userId);
+  if (!row) return null;
+  return { cookie: decrypt(row.encrypted_cookie), userId: decrypt(row.encrypted_regi), updatedAt: row.updated_at };
+}
+
+export function upsertNytCredentials(userId, { cookie, nytUserId }) {
+  getDb().prepare(`
+    INSERT INTO nyt_credentials (user_id, encrypted_cookie, encrypted_regi, updated_at)
+    VALUES (?, ?, ?, unixepoch())
+    ON CONFLICT(user_id) DO UPDATE SET
+      encrypted_cookie = excluded.encrypted_cookie,
+      encrypted_regi   = excluded.encrypted_regi,
+      updated_at       = unixepoch()
+  `).run(userId, encrypt(cookie), encrypt(nytUserId));
+}
+
+/** Per-user view of the sync tables, in the shape the nyt_sync tool and sync.js use. */
+export function nytStoreFor(userId) {
+  const db = getDb();
+  return {
+    getCredentials: () => getNytCredentials(userId),
+    getItems: () => new Map(
+      db.prepare("SELECT * FROM nyt_sync_items WHERE user_id = ?").all(userId)
+        .map(r => [r.nyt_id, { nytId: r.nyt_id, name: r.name, status: r.status, anylistName: r.anylist_name, error: r.error, updatedAt: r.updated_at }])
+    ),
+    recordItem: ({ nytId, name, status, anylistName, error }) => db.prepare(`
+      INSERT INTO nyt_sync_items (user_id, nyt_id, name, status, anylist_name, error, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, unixepoch())
+      ON CONFLICT(user_id, nyt_id) DO UPDATE SET
+        name = excluded.name, status = excluded.status, anylist_name = excluded.anylist_name,
+        error = excluded.error, updated_at = unixepoch()
+    `).run(userId, nytId, name || null, status, anylistName || null, error || null),
+  };
 }
 
 // ── OAuth client queries ──────────────────────────────────────────────────────
