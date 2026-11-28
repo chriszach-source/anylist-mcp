@@ -216,14 +216,15 @@ describe('nyt_sync tool', () => {
     const realAdd = client.addRecipesToCollection.bind(client);
     client.addRecipesToCollection = async (name, names) => {
       calls++;
-      if (calls === 2) throw new Error('Failed to add recipes to collection: Response code 429 (Too Many Requests)');
+      if (calls === 1) throw new Error('Failed to add recipes to collection: Response code 429 (Too Many Requests)');
       return realAdd(name, names);
     };
     const first = await handlers.nyt_sync({ action: 'run', limit: 3 });
-    assert.match(first.content[0].text, /Collection: NYT Cooking: filed 1; 2 left for the next run \(AnyList rate limit\)/);
+    assert.match(first.content[0].text, /Collection: not updated \(AnyList rate limit\); the next run will file these/);
+    assert.equal(calls, 1, 'one collection request per run');
     client.addRecipesToCollection = realAdd;
     const second = await handlers.nyt_sync({ action: 'run', limit: 1 });
-    assert.match(second.content[0].text, /Collection: NYT Cooking: filed 3/);
+    assert.match(second.content[0].text, /Collection: NYT Cooking: filed 4/);
     assert.equal(client._collections.find(c => c.name === 'NYT Cooking').recipeNames.length, 4);
   });
 });

@@ -23,12 +23,12 @@ export async function listRecipeBox(nyt, { sleep = defaultSleep, delayMs = 2000 
 }
 
 /**
- * Put every synced recipe that isn't in the NYT Cooking collection yet into it, one recipe per
- * request with a pause between, since a burst of collection writes gets a 429 from AnyList. Runs on
- * every save, so recipes a rate limit left out are filed on the next run.
+ * Put every synced recipe that isn't in the NYT Cooking collection yet into it, in one request.
+ * Each collection call downloads the whole AnyList account first, so one call per batch keeps
+ * AnyList from rate-limiting. Runs on every save, so recipes a 429 left out are filed next run.
  * @returns {Promise<string>} a one-line report
  */
-export async function fileIntoCollection({ anylist, store, sleep = defaultSleep, delayMs = 1000 }) {
+export async function fileIntoCollection({ anylist, store }) {
   try {
     const collections = await anylist.getRecipeCollections();
     let match = collections.find(col => col.name.toLowerCase() === COLLECTION_NAME.toLowerCase());
@@ -37,19 +37,11 @@ export async function fileIntoCollection({ anylist, store, sleep = defaultSleep,
     const missing = [...store.getItems().values()]
       .filter(i => i.status === "synced" && i.anylistName && !inCollection.has(i.anylistName.toLowerCase()))
       .map(i => i.anylistName);
-    let filed = 0;
-    for (const [i, name] of missing.entries()) {
-      if (i > 0) await sleep(delayMs);
-      try {
-        await anylist.addRecipesToCollection(match.name, [name]);
-        filed++;
-      } catch (err) {
-        if (isRateLimit(err)) return `${match.name}: filed ${filed}; ${missing.length - filed} left for the next run (AnyList rate limit)`;
-        throw err;
-      }
-    }
-    return missing.length ? `${match.name}: filed ${filed}` : `${match.name}: up to date`;
+    if (!missing.length) return `${match.name}: up to date`;
+    const change = await anylist.addRecipesToCollection(match.name, missing);
+    return `${match.name}: filed ${change.changed.length}${change.notFound.length ? `; not found: ${change.notFound.join(", ")}` : ""}`;
   } catch (err) {
+    if (isRateLimit(err)) return "not updated (AnyList rate limit); the next run will file these";
     return `not updated: ${err.message}`;
   }
 }
@@ -67,7 +59,7 @@ const isRateLimit = (err) => err instanceof NytRateLimitError || /\b429\b/.test(
  * @param {string[]} [opts.ids]  only these NYT recipe ids (must be saved, or not: no box check)
  * @param {Function} [opts.summarize]  from makeSummarizer(); when set, reader tips go into each note
  */
-export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, summarize = null, sleep = defaultSleep, delayMs = 2000, collectionDelayMs = 1000 }) {
+export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all = false, ids = null, summarize = null, sleep = defaultSleep, delayMs = 2000 }) {
   const result = { boxTotal: null, newCount: 0, previews: [], added: [], skipped: [], failed: [], stoppedReason: null, collection: null };
 
   const known = store.getItems();
@@ -154,7 +146,7 @@ export async function syncRecipeBox({ anylist, nyt, store, save, limit = 3, all 
     }
   }
 
-  if (save) result.collection = await fileIntoCollection({ anylist, store, sleep, delayMs: collectionDelayMs });
+  if (save) result.collection = await fileIntoCollection({ anylist, store });
   return result;
 }
 

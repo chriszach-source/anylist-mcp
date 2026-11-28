@@ -56,7 +56,15 @@ class AnyListClient {
         await this.client.login();
         console.error('Successfully authenticated with AnyList');
 
-        await this.client.getLists();
+        try {
+          await this.client.getLists();
+        } catch (error) {
+          // Don't keep a half-connected client (e.g. after a 429): with no lists loaded, every
+          // later call would fail with "List not found" instead of trying again.
+          this.client.teardown?.();
+          this.client = null;
+          throw error;
+        }
       }
 
       // Find the target list
@@ -824,7 +832,7 @@ class AnyListClient {
     try {
       const userData = await this.client._getUserData(true);
       const collections = userData.recipeDataResponse.recipeCollections || [];
-      const recipes = await this.client.getRecipes();
+      const recipes = await this.client.getRecipes(false); // reuse the data just downloaded
       return collections.map(c => ({
         identifier: c.identifier,
         name: c.name,
