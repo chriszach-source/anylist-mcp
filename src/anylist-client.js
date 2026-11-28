@@ -953,7 +953,7 @@ class AnyListClient {
       const recipeData = userData.recipeDataResponse;
       const recipes = recipeData.recipes || [];
       const pb = this.client.protobuf;
-      const operations = [];
+      const opsByCollection = {};
       const added = {};
       const missingCollections = [];
       const notFound = new Set();
@@ -976,17 +976,24 @@ class AnyListClient {
             recipeIds: [r.identifier],
             collectionSettings: raw.collectionSettings,
           }));
-          operations.push(op);
+          (opsByCollection[raw.name] ||= []).push(op);
           (added[raw.name] ||= []).push(r.name);
         }
       }
-      if (operations.length > 0) {
-        const ops = new pb.PBRecipeOperationList();
-        ops.setOperations(operations);
-        const form = new FormData();
-        form.append('operations', ops.toBuffer());
-        await this.client.client.post('data/user-recipe-data/update', { body: form });
-        console.error(`Added ${operations.length} recipe(s) to ${Object.keys(added).length} collection(s)`);
+      // AnyList applied only part of one large request across many collections (2026-11-28), so
+      // send one request per collection, at most 25 operations each, a second apart.
+      let first = true;
+      for (const [name, operations] of Object.entries(opsByCollection)) {
+        for (let i = 0; i < operations.length; i += 25) {
+          if (!first) await new Promise(r => setTimeout(r, 1000));
+          first = false;
+          const ops = new pb.PBRecipeOperationList();
+          ops.setOperations(operations.slice(i, i + 25));
+          const form = new FormData();
+          form.append('operations', ops.toBuffer());
+          await this.client.client.post('data/user-recipe-data/update', { body: form });
+        }
+        console.error(`Added ${operations.length} recipe(s) to collection: ${name}`);
       }
       return { added, missingCollections, notFound: [...notFound] };
     } catch (error) {
