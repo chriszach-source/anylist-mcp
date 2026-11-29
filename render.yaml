@@ -40,3 +40,6 @@ services:
       # Optional: Claude API key for automatic NYT reader tips (nyt_sync). Set it in the dashboard.
       - key: ANTHROPIC_API_KEY
         sync: false
+      # Optional: daily NYT Cooking sync time (local, NYT_SYNC_TZ), e.g. "05:30". Unset = off.
+      - key: NYT_SYNC_DAILY_AT
+        sync: false

@@ -67,6 +67,10 @@ function migrate(db) {
     "ALTER TABLE oauth_clients ADD COLUMN user_id TEXT REFERENCES users(id)",
     "ALTER TABLE oauth_clients ADD COLUMN client_name TEXT",
     "ALTER TABLE nyt_sync_items ADD COLUMN tags TEXT", // NYT tag categories as JSON, for collection mapping
+    "ALTER TABLE nyt_credentials ADD COLUMN last_auto_date TEXT", // local date of the last daily sync
+    "ALTER TABLE nyt_credentials ADD COLUMN last_auto_ok INTEGER",
+    "ALTER TABLE nyt_credentials ADD COLUMN last_auto_result TEXT",
+    "ALTER TABLE nyt_credentials ADD COLUMN last_auto_at INTEGER",
   ]) {
     try { db.exec(sql); } catch { /* column already exists */ }
   }
@@ -225,7 +229,23 @@ export function upsertAnyListCredentials(userId, { username, password, defaultLi
 export function getNytCredentials(userId) {
   const row = getDb().prepare("SELECT * FROM nyt_credentials WHERE user_id = ?").get(userId);
   if (!row) return null;
-  return { cookie: decrypt(row.encrypted_cookie), userId: decrypt(row.encrypted_regi), updatedAt: row.updated_at };
+  return {
+    cookie: decrypt(row.encrypted_cookie), userId: decrypt(row.encrypted_regi), updatedAt: row.updated_at,
+    lastAuto: row.last_auto_at ? { at: row.last_auto_at, ok: Boolean(row.last_auto_ok), result: row.last_auto_result } : null,
+  };
+}
+
+/** Users with NYT credentials, for the daily sync. */
+export function listNytUsers() {
+  return getDb().prepare("SELECT user_id, last_auto_date FROM nyt_credentials").all()
+    .map(r => ({ userId: r.user_id, lastAutoDate: r.last_auto_date }));
+}
+
+export function recordNytAutoRun(userId, { date, ok, result }) {
+  getDb().prepare(`
+    UPDATE nyt_credentials SET last_auto_date = ?, last_auto_ok = ?, last_auto_result = ?, last_auto_at = unixepoch()
+    WHERE user_id = ?
+  `).run(date, ok ? 1 : 0, result, userId);
 }
 
 export function upsertNytCredentials(userId, { cookie, nytUserId }) {
@@ -243,6 +263,7 @@ export function upsertNytCredentials(userId, { cookie, nytUserId }) {
 export function nytStoreFor(userId) {
   const db = getDb();
   return {
+    userId,
     getCredentials: () => getNytCredentials(userId),
     getItems: () => new Map(
       db.prepare("SELECT * FROM nyt_sync_items WHERE user_id = ?").all(userId)
