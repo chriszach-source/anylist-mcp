@@ -11,6 +11,14 @@ const TAG_ALIASES = { stew: "soup" };
 const PAGE_SIZE = 48;
 const defaultSleep = (ms) => new Promise(r => setTimeout(r, ms));
 
+// One sync at a time per user, so a manual run and the daily run can't add the same recipe twice.
+const running = new Set();
+export async function runExclusive(key, fn) {
+  if (running.has(key)) throw new Error("A sync is already running for this account; try again in a few minutes.");
+  running.add(key);
+  try { return await fn(); } finally { running.delete(key); }
+}
+
 /** Every saved recipe in the Recipe Box: [{ id, name, url }]. */
 export async function listRecipeBox(nyt, { sleep = defaultSleep, delayMs = 2000 } = {}) {
   const all = [];

@@ -12,7 +12,8 @@ import { StreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/
 import { SSEServerTransport } from "@modelcontextprotocol/sdk/server/sse.js";
 import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 
-import { getDb, loadAllowedEmails, deleteExpiredTokens, nytStoreFor } from "./db.js";
+import { getDb, loadAllowedEmails, deleteExpiredTokens, nytStoreFor, listNytUsers, recordNytAutoRun } from "./db.js";
+import { startNytScheduler } from "./nyt-scheduler.js";
 import { getOrCreateSession } from "./session-manager.js";
 import oauthRouter, { requireBearerToken } from "./auth/oauth.js";
 import onboardingRouter from "./onboarding.js";
@@ -250,6 +251,13 @@ process.on("unhandledRejection", (reason) => {
 
 validateEnv();
 getDb(); // Initialize DB (runs migrations)
+
+startNytScheduler({
+  listUsers: listNytUsers,
+  storeFor: nytStoreFor,
+  getAnyList: (userId) => getOrCreateSession(userId),
+  recordRun: recordNytAutoRun,
+});
 
 app.listen(PORT, () => {
   console.log(`anylist-mcp HTTP server listening on port ${PORT}`);

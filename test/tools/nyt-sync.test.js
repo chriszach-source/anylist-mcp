@@ -305,4 +305,17 @@ describe('nyt_sync tool', () => {
     await handlers.nyt_sync({ action: 'run', limit: 2 });
     assert.deepEqual(client._collections.find(c => c.name === 'Soup').recipeNames, ['R1']);
   });
+
+  it('refuses a second run while one is in progress', async () => {
+    let release;
+    nyt.recipeBox = () => new Promise(r => { release = () => r({ collectables: [], collectables_count: 0 }); });
+    store.userId = 'u-lock';
+    const first = handlers.nyt_sync({ action: 'run' });
+    await new Promise(r => setTimeout(r, 0));
+    const second = await handlers.nyt_sync({ action: 'run' });
+    assert.equal(second.isError, true);
+    assert.match(second.content[0].text, /already running/);
+    release();
+    await first;
+  });
 });

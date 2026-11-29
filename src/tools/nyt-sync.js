@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { textResponse, errorResponse } from "./helpers.js";
 import NytCookingClient, { notesFromPage } from "../nyt/client.js";
-import { syncRecipeBox, COLLECTION_NAME, upsertReaderTips, findSyncedRecipe, rebuildRecipe, backfillTags, fileIntoCollections } from "../nyt/sync.js";
+import { syncRecipeBox, COLLECTION_NAME, upsertReaderTips, findSyncedRecipe, rebuildRecipe, backfillTags, fileIntoCollections, runExclusive } from "../nyt/sync.js";
 import { makeSummarizer } from "../nyt/summarize.js";
 import { nytIdFromUrl } from "../nyt/mapper.js";
 
@@ -99,6 +99,12 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
         const lines = [creds
           ? `NYT Cooking: connected (credentials saved ${new Date(creds.updatedAt * 1000).toISOString().slice(0, 10)}).`
           : "NYT Cooking: not connected. Enter your NYT-S cookie and user id at /setup/nyt on this server."];
+        if (creds?.lastAuto) {
+          const when = new Date(creds.lastAuto.at * 1000).toLocaleString("en-US", { timeZone: process.env.NYT_SYNC_TZ || "America/Los_Angeles" });
+          lines.push(`Last daily sync (${when}): ${creds.lastAuto.ok ? "" : "PROBLEM: "}${creds.lastAuto.result}`);
+        } else if (process.env.NYT_SYNC_DAILY_AT) {
+          lines.push(`Daily sync is on (after ${process.env.NYT_SYNC_DAILY_AT}); it hasn't run yet.`);
+        }
         if (items.length === 0) lines.push("No recipes synced yet.");
         for (const [status, n] of Object.entries(counts)) lines.push(`- ${STATUS_LABELS[status] || status}: ${n}`);
         for (const f of items.filter(i => i.status === "failed")) lines.push(`  - ${f.name || f.nytId}: ${f.error}`);
@@ -218,7 +224,8 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
         return textResponse(`Added reader tips to "${name}".`);
       }
       const save = action === "run";
-      const result = await syncRecipeBox({ anylist, nyt, store, save, limit: limit || 3, all: Boolean(all), ids, summarize, ...(sleep ? { sleep } : {}) });
+      const doSync = () => syncRecipeBox({ anylist, nyt, store, save, limit: limit || 3, all: Boolean(all), ids, summarize, ...(sleep ? { sleep } : {}) });
+      const result = save ? await runExclusive(store.userId ?? "default", doSync) : await doSync();
       const text = formatResult(result, save);
       return result.stoppedReason && !result.added.length && !result.previews.length ? errorResponse(text) : textResponse(text);
     } catch (error) {
