@@ -120,6 +120,10 @@ When summarizing reader notes, keep tested changes and practical feedback (timin
         const lines = [`Cookie accepted. Recipe Box: ${box?.collectables_count ?? "?"} saved recipes.`];
         lines.push(`Recipe Box fields: ${Object.keys(box || {}).join(", ")}`);
         if (items[0]) lines.push(`Saved-recipe fields: ${Object.keys(items[0]).join(", ")}`);
+        // Shown so folder support can be built from what NYT actually returns.
+        for (const key of ["aggregations", "filters", "meta"]) {
+          if (box?.[key] !== undefined) lines.push(`Recipe Box ${key}: ${JSON.stringify(box[key]).slice(0, 1500)}`);
+        }
         lines.push("First on page 1:", ...items.map(i => `- ${i.name} (${i.id})`));
         if (items[0]) {
           const recipe = await nyt.recipe(items[0].id);
