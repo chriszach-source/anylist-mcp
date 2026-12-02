@@ -1,3 +1,49 @@
+## [1.9.6](https://github.com/bobby060/anylist-mcp/compare/v1.9.5...v1.9.6) (2026-11-28)
+
+
+### Bug Fixes
+
+* describe AnyList step formatting in the recipes steps parameter ([64d2bbc](https://github.com/bobby060/anylist-mcp/commit/64d2bbc6e8eb30ff5fda94e7ed21baa4ae6a8b9a))
+
+## [1.9.5](https://github.com/bobby060/anylist-mcp/compare/v1.9.4...v1.9.5) (2026-11-28)
+
+
+### Bug Fixes
+
+* honor a BASE_URL path prefix in redirects and form actions ([482f624](https://github.com/bobby060/anylist-mcp/commit/482f62426d6c48d38a749e889eb254b256a4518f))
+
+## [1.9.4](https://github.com/bobby060/anylist-mcp/compare/v1.9.3...v1.9.4) (2026-11-28)
+
+
+### Bug Fixes
+
+* **http:** omit null client_secret in dynamic client registration ([93c17cf](https://github.com/bobby060/anylist-mcp/commit/93c17cf6e5829a26ad22a0d8d63dc8861f55db6b))
+
+## [1.9.3](https://github.com/bobby060/anylist-mcp/compare/v1.9.2...v1.9.3) (2026-11-14)
+
+
+### Bug Fixes
+
+* small changes ([e1f38ce](https://github.com/bobby060/anylist-mcp/commit/e1f38ce3f9195d0ae7f1be8f82a05633439df225))
+
+## [1.9.2](https://github.com/bobby060/anylist-mcp/compare/v1.9.1...v1.9.2) (2026-11-14)
+
+
+### Bug Fixes
+
+* **http:** always verify AnyList credentials on /setup ([df59d93](https://github.com/bobby060/anylist-mcp/commit/df59d938f6ae335e9a619af1fa89c7a1958268db))
+* **http:** bind MCP sessions to the authenticating user ([23522a8](https://github.com/bobby060/anylist-mcp/commit/23522a8ac863ed1c167df623f6f7bd56f171278f))
+* **http:** restrict OAuth redirect_uri and harden the container ([f5f8c28](https://github.com/bobby060/anylist-mcp/commit/f5f8c2872ce63c5f3540eab05c8b145521a044cc))
+
+## [1.9.1](https://github.com/bobby060/anylist-mcp/compare/v1.9.0...v1.9.1) (2026-11-14)
+
+
+### Bug Fixes
+
+* force a real fetch for user-facing recipe/collection/meal-plan reads ([c09930b](https://github.com/bobby060/anylist-mcp/commit/c09930be38f6f8100509fa1336b4982409407a4e))
+* load .env in the integration test runner ([ef02fec](https://github.com/bobby060/anylist-mcp/commit/ef02fec8627ebd630c678ae6cd28c7cb83726885))
+* use cached getRecipeCollections() instead of reaching into raw user data ([81e673f](https://github.com/bobby060/anylist-mcp/commit/81e673fec1ce7a8a7fd46c09d62914069b770922)), closes [bobby060/anylist-js#9](https://github.com/bobby060/anylist-js/issues/9) [#11](https://github.com/bobby060/anylist-mcp/issues/11)
+
 # [1.9.0](https://github.com/bobby060/anylist-mcp/compare/v1.8.1...v1.9.0) (2026-10-05)
 
 

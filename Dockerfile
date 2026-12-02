@@ -22,13 +22,17 @@ RUN test -f anylist-js/lib/index.js || \
 COPY package.json ./
 
 # Persistent data directory (SQLite DB) and config directory (allowed-emails.txt)
-RUN mkdir -p /data /config
+RUN mkdir -p /data /config && chown node:node /data
 VOLUME /data
 ENV DATA_DIR=/data
 ENV NODE_ENV=production
 ENV PORT=3000
 
 EXPOSE 3000
+
+# Upstream runs as the unprivileged node user here. Not yet on Render: the existing /data disk
+# holds files created as root, which node couldn't write. Needs a one-time chown first.
+# USER node
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
   CMD wget -qO- http://localhost:3000/health || exit 1

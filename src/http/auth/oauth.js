@@ -15,6 +15,7 @@ import {
 } from "../db.js";
 import { loginWithPassword, registerWithPassword } from "./providers/password.js";
 import { loginWithGoogle, isGoogleEnabled } from "./providers/google.js";
+import { isRedirectUriAllowed } from "../security.js";
 
 function renderLogin(res, error = "") {
   res.render("login", {
@@ -35,6 +36,14 @@ function baseUrl(req) {
   return "http://localhost:3000";
 }
 
+// Path part of BASE_URL ("/anylist" for https://example.com/anylist), so that
+// redirects and form actions work behind a proxy that serves this app under a
+// subpath and strips it. Empty when BASE_URL is unset or has no path.
+export function basePath() {
+  if (!process.env.BASE_URL) return "";
+  return new URL(process.env.BASE_URL).pathname.replace(/\/+$/, "");
+}
+
 // ── OAuth AS Metadata (RFC 8414) ──────────────────────────────────────────────
 
 router.get("/.well-known/oauth-authorization-server", (req, res) => {
@@ -48,6 +57,7 @@ router.get("/.well-known/oauth-authorization-server", (req, res) => {
     grant_types_supported: ["authorization_code", "refresh_token", "client_credentials"],
     code_challenge_methods_supported: ["S256"],
     token_endpoint_auth_methods_supported: ["none", "client_secret_post"],
+    scopes_supported: ["mcp"],
   });
 });
 
@@ -68,18 +78,21 @@ router.get(["/.well-known/oauth-protected-resource", "/.well-known/oauth-protect
 // ── Dynamic Client Registration (RFC 7591) ────────────────────────────────────
 // Home ASsistent expects /register, but Claude expects /oauth/register, so we support both.
 router.post(["/oauth/register", "/register"], (req, res) => {
-  const { redirect_uris, client_name } = req.body || {};
+  const { redirect_uris, client_name, scope } = req.body || {};
   const clientId = randomUUID();
   const redirectUri = Array.isArray(redirect_uris) ? redirect_uris[0] : redirect_uris || null;
   registerOAuthClient({ clientId, redirectUri });
+  // Public client: omit client_secret entirely (RFC 7591 §3.2.1). A null value
+  // makes strict DCR clients such as ChatGPT reject the registration.
   res.status(201).json({
     client_id: clientId,
-    client_secret: null,
+    client_id_issued_at: Math.floor(Date.now() / 1000),
     redirect_uris: redirectUri ? [redirectUri] : [],
     client_name: client_name || "MCP Client",
     token_endpoint_auth_method: "none",
     grant_types: ["authorization_code", "refresh_token"],
     response_types: ["code"],
+    scope: scope || "mcp",
   });
 });
 
@@ -91,6 +104,10 @@ router.get(["/oauth/authorize", "/authorize"], (req, res) => {
 
   if (!client_id) {
     return res.status(400).send("Missing required parameter: client_id");
+  }
+  if (!isRedirectUriAllowed(redirect_uri)) {
+    console.log(`[oauth] ANOMALOUS authorize with disallowed redirect_uri=${redirect_uri} ip=${req.ip}`);
+    return res.status(400).send("redirect_uri is not allowed. Add its host to ALLOWED_REDIRECT_HOSTS.");
   }
 
   // Confidential clients (those with a client_secret) don't use PKCE
@@ -106,10 +123,10 @@ router.get(["/oauth/authorize", "/authorize"], (req, res) => {
   // If the user already has an active session, skip the login step
   if (req.session.userId) {
     const hasCreds = !!getAnyListCredentials(req.session.userId);
-    return res.redirect(hasCreds ? "/oauth/consent" : "/setup");
+    return res.redirect(`${basePath()}${hasCreds ? "/oauth/consent" : "/setup"}`);
   }
 
-  res.redirect("/login");
+  res.redirect(`${basePath()}/login`);
 });
 
 // ── Token Endpoint ────────────────────────────────────────────────────────────
@@ -315,11 +332,11 @@ function completeAuth(req, res, user) {
   console.log(`[auth] completeAuth user:${user.id} oauthPending:${!!oauth} hasCreds:${hasCreds}`);
 
   if (!oauth) {
-    return res.redirect("/setup");
+    return res.redirect(`${basePath()}/setup`);
   }
 
   if (!hasCreds) {
-    return res.redirect("/setup");
+    return res.redirect(`${basePath()}/setup`);
   }
 
   return issueCodeAndRedirect(req, res, user.id, oauth);
@@ -330,7 +347,7 @@ function completeAuth(req, res, user) {
  */
 router.get("/oauth/consent", (req, res) => {
   if (!req.session.userId || !req.session.oauthParams) {
-    return res.redirect("/login");
+    return res.redirect(`${basePath()}/login`);
   }
   // Render consent view
   res.render("consent", {
@@ -344,7 +361,7 @@ router.post("/oauth/consent", (req, res) => {
   const oauth = req.session.oauthParams;
   const userId = req.session.userId;
 
-  if (!userId || !oauth) return res.redirect("/login");
+  if (!userId || !oauth) return res.redirect(`${basePath()}/login`);
 
   if (approve !== "yes") {
     const redirectUri = oauth.redirect_uri;

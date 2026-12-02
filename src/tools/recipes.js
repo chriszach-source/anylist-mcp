@@ -50,7 +50,7 @@ export function register(server, getClient) {
         note: z.string().optional().describe("Ingredient note, e.g. 'finely chopped' or 'about 1/2 tsp, optional'"),
         heading: z.boolean().optional().describe("True if this entry is a section heading (e.g. 'Sauce', 'For the crust') rather than an ingredient"),
       })).optional().describe("Ingredients in order, with name, quantity, optional note, and optional heading entries that group the ingredients after them (create, update). On update, replaces the entire ingredient list."),
-      steps: z.array(z.string()).optional().describe("Preparation steps in order (create, update). On update, replaces the entire step list."),
+      steps: z.array(z.string()).optional().describe("Preparation steps in order (create, update). On update, replaces the entire step list. AnyList formatting: a step that is only \"# Sauce\" shows as an unnumbered section heading; **bold** and _italic_ work inline; a multi-line step is ONE entry with a blank line between its lines (\"Line one\\n\\nLine two\"). Never type a leading \">\": that is only the web editor's marker and shows as a literal character. Use formatting only where it makes a recipe easier to follow."),
       note: z.string().optional().describe("Recipe notes (create, update)"),
       source_name: z.string().optional().describe("Source name (create, update)"),
       source_url: z.string().optional().describe("Source URL (create, update)"),

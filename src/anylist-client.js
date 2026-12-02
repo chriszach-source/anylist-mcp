@@ -48,29 +48,7 @@ class AnyListClient {
     try {
       // Create AnyList client if not already authenticated
       if (!this.client) {
-        this.client = new AnyList({
-          email: username,
-          password: password
-        });
-        this._guard = installDownloadGuard(this.client, { account: username.toLowerCase() });
-
-        // Authenticate. No websocket: the library re-downloads the whole account on every list
-        // change pushed over it, and nothing here uses those pushes. Lists refresh from the
-        // shared cached download instead (see _syncLists).
-        console.error(`Connecting to AnyList as ${username}...`);
-        await this.client.login(false);
-        console.error('Successfully authenticated with AnyList');
-
-        try {
-          await this.client.getLists();
-          this._listsVersion = this._guard.version;
-        } catch (error) {
-          // Don't keep a half-connected client (e.g. after a 429): with no lists loaded, every
-          // later call would fail with "List not found" instead of trying again.
-          this.client.teardown?.();
-          this.client = null;
-          throw error;
-        }
+        await this._authenticate(username, password);
       }
 
       // Find the target list
@@ -113,6 +91,12 @@ class AnyListClient {
   async _recipes(maxAgeMs, reason) {
     if (!this._guard) return this.client.getRecipes();
     await this.client._getUserData(true, maxAgeMs, reason);
+    // The library keeps its own recipe array (updated by its saves and deletes); rebuild it only
+    // when a newer account download has arrived since it was built.
+    if (this._recipesVersion !== this._guard.version) {
+      this.client.recipes = null;
+      this._recipesVersion = this._guard.version;
+    }
     return this.client.getRecipes(false);
   }
 
@@ -154,6 +138,56 @@ class AnyListClient {
   /** After a failed or partial write, make the next read download fresh data. */
   _invalidate() {
     this._guard?.invalidate();
+  }
+
+  /**
+   * Authenticate without selecting a list, e.g. to verify credentials.
+   * Throws "Failed to connect to AnyList: ..." on bad credentials.
+   */
+  async login() {
+    const username = this._username || process.env.ANYLIST_USERNAME;
+    const password = this._password || process.env.ANYLIST_PASSWORD;
+
+    if (!username || !password) {
+      throw new Error('Missing AnyList credentials. Provide username and password.');
+    }
+    if (this.client) return true;
+
+    try {
+      await this._authenticate(username, password);
+      return true;
+    } catch (error) {
+      const wrappedError = new Error(`Failed to connect to AnyList: ${error.message}`);
+      console.error(wrappedError.message);
+      throw wrappedError;
+    }
+  }
+
+  async _authenticate(username, password) {
+    const client = new AnyList({
+      email: username,
+      password: password
+    });
+    const guard = installDownloadGuard(client, { account: username.toLowerCase() });
+
+    // Authenticate. No websocket: the library re-downloads the whole account on every list
+    // change pushed over it, and nothing here uses those pushes. Lists refresh from the
+    // shared cached download instead (see _syncLists).
+    console.error(`Connecting to AnyList as ${username}...`);
+    await client.login(false);
+    console.error('Successfully authenticated with AnyList');
+
+    try {
+      await client.getLists();
+    } catch (error) {
+      // Don't keep a half-connected client (e.g. after a 429): with no lists loaded, every
+      // later call would fail with "List not found" instead of trying again.
+      client.teardown?.();
+      throw error;
+    }
+    this.client = client;
+    this._guard = guard;
+    this._listsVersion = guard.version;
   }
 
   getAvailableListNames() {
@@ -789,7 +823,8 @@ class AnyListClient {
       throw new Error('Not connected. Call connect() first.');
     }
     try {
-      const events = await this.client.getMealPlanningCalendarEvents();
+      // Re-derive from the shared download, which is re-fetched when older than the write max age.
+      const events = await this.client.getMealPlanningCalendarEvents(true);
       return events.map(e => ({
         identifier: e.identifier,
         date: e.date instanceof Date ? e.date.toISOString().slice(0, 10) : String(e.date),
@@ -810,7 +845,8 @@ class AnyListClient {
       throw new Error('Not connected. Call connect() first.');
     }
     try {
-      await this.client.getMealPlanningCalendarEvents();
+      // Re-derive from the shared download, as in getMealPlanEvents().
+      await this.client.getMealPlanningCalendarEvents(true);
       return (this.client.mealPlanningCalendarEventLabels || []).map(l => ({
         identifier: l.identifier,
         name: l.name,
@@ -847,7 +883,7 @@ class AnyListClient {
       throw new Error('Not connected. Call connect() first.');
     }
     try {
-      const events = await this.client.getMealPlanningCalendarEvents();
+      const events = await this.client.getMealPlanningCalendarEvents(true);
       const event = events.find(e => e.identifier === eventId);
       if (!event) {
         throw new Error(`Meal plan event "${eventId}" not found`);
@@ -909,7 +945,7 @@ class AnyListClient {
     try {
       const userData = await this.client._getUserData(true, READ_MAX_AGE_MS, 'collections.list');
       const collections = userData.recipeDataResponse.recipeCollections || [];
-      const recipes = await this.client.getRecipes(false); // reuse the data just downloaded
+      const recipes = await this._recipes(READ_MAX_AGE_MS, 'collections.list'); // same download
       return collections.map(c => ({
         identifier: c.identifier,
         name: c.name,
@@ -938,7 +974,7 @@ class AnyListClient {
           if (r) recipeIds.push(r.identifier);
         }
       }
-      const collection = this.client.createRecipeCollection({ name, recipeIds });
+      const collection = await this.client.createRecipeCollection({ name, recipeIds });
       await collection.save();
       const recipeData = this.client._userData?.recipeDataResponse;
       if (recipeData) {
@@ -1115,7 +1151,7 @@ class AnyListClient {
       const collections = userData.recipeDataResponse.recipeCollections || [];
       const raw = collections.find(c => c.name && c.name.toLowerCase() === name.toLowerCase());
       if (!raw) throw new Error(`Recipe collection "${name}" not found`);
-      const collection = this.client.createRecipeCollection(raw);
+      const collection = await this.client.createRecipeCollection(raw);
       await collection.delete();
       collections.splice(collections.indexOf(raw), 1);
       console.error(`Deleted recipe collection: ${name}`);

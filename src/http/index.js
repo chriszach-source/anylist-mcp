@@ -15,10 +15,11 @@ import { isInitializeRequest } from "@modelcontextprotocol/sdk/types.js";
 import { getDb, loadAllowedEmails, deleteExpiredTokens, nytStoreFor, listNytUsers, recordNytAutoRun } from "./db.js";
 import { startNytScheduler } from "./nyt-scheduler.js";
 import { getOrCreateSession } from "./session-manager.js";
-import oauthRouter, { requireBearerToken } from "./auth/oauth.js";
+import oauthRouter, { requireBearerToken, basePath } from "./auth/oauth.js";
 import onboardingRouter from "./onboarding.js";
 import { registerAllTools } from "../tools/index.js";
 import { register as registerNytSync } from "../tools/nyt-sync.js";
+import { createSessionStore } from "./mcp-sessions.js";
 import { isGoogleEnabled } from "./auth/providers/google.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -68,6 +69,12 @@ app.use(session({
   },
 }));
 
+// Disallow framing: the consent page's Approve button must not be clickjackable.
+app.use((_req, res, next) => {
+  res.setHeader("X-Frame-Options", "DENY");
+  next();
+});
+
 // ── Request logging ───────────────────────────────────────────────────────────
 
 app.use((req, res, next) => {
@@ -84,6 +91,7 @@ app.use((req, res, next) => {
 // View engine (simple HTML template rendering via res.render)
 app.set("views", path.join(__dirname, "views"));
 app.set("view engine", "html");
+app.locals.basePath = basePath(); // {{basePath}} in every view
 app.engine("html", (filePath, options, callback) => {
   try {
     let content = readFileSync(filePath, "utf8");
@@ -142,10 +150,10 @@ app.use(onboardingRouter);
 // session, keyed by the Mcp-Session-Id header. This is required for elicitation
 // to work (the server needs to maintain request context across the session).
 
-const mcpSessions = new Map(); // sessionId → { server, transport }
+const mcpSessions = createSessionStore(); // sessionId → { server, transport, userId }, owned per user
 
 function createMcpServer(userId) {
-  const mcpServer = new McpServer({ name: "anylist-mcp-server", version: "1.9.0" });
+  const mcpServer = new McpServer({ name: "anylist-mcp-server", version: "1.9.6" });
   registerAllTools(mcpServer, () => getOrCreateSession(userId));
   // NYT Cooking sync needs per-user credentials and state, so it exists only in HTTP mode.
   registerNytSync(mcpServer, () => getOrCreateSession(userId), nytStoreFor(userId));
@@ -160,7 +168,7 @@ async function handleMcp(req, res) {
     // Initialize requests always create a new session — never route to an existing one.
     // This handles clients (e.g. HA) that send a second initialize on a stale session ID.
     const mcpSession = !isInitializeRequest(req.body) && sessionId
-      ? mcpSessions.get(sessionId)
+      ? mcpSessions.get(sessionId, req.userId)
       : null;
 
     if (!mcpSession) {
@@ -175,7 +183,7 @@ async function handleMcp(req, res) {
       const transport = new StreamableHTTPServerTransport({
         sessionIdGenerator: () => randomBytes(16).toString("hex"),
         onsessioninitialized: (sid) => {
-          mcpSessions.set(sid, { server: mcpServer, transport });
+          mcpSessions.set(sid, { server: mcpServer, transport, userId });
         },
       });
 
@@ -209,7 +217,7 @@ function makeSseConnectHandler(postEndpoint) {
       const transport = new SSEServerTransport(postEndpoint, res);
       const sessionId = transport.sessionId;
       const mcpServer = createMcpServer(req.userId);
-      mcpSessions.set(sessionId, { server: mcpServer, transport });
+      mcpSessions.set(sessionId, { server: mcpServer, transport, userId: req.userId });
       transport.onclose = () => { mcpSessions.delete(sessionId); };
       await mcpServer.connect(transport); // connect() calls transport.start() internally
     } catch (err) {
@@ -221,7 +229,7 @@ function makeSseConnectHandler(postEndpoint) {
 
 async function handleSseMessage(req, res) {
   try {
-    const mcpSession = req.query.sessionId ? mcpSessions.get(req.query.sessionId) : null;
+    const mcpSession = req.query.sessionId ? mcpSessions.get(req.query.sessionId, req.userId) : null;
     if (!mcpSession || !(mcpSession.transport instanceof SSEServerTransport)) {
       return res.status(404).json({ error: "SSE session not found." });
     }
