@@ -21,6 +21,7 @@ export const DEFAULTS = {
 };
 export const READ_MAX_AGE_MS = envMinutes('ANYLIST_CACHE_READ_MINUTES', 5);
 export const WRITE_MAX_AGE_MS = DEFAULTS.defaultMaxAgeMs;
+export const LIST_READ_MAX_AGE_MS = envMinutes('ANYLIST_CACHE_LIST_MINUTES', 1);
 
 export class AnyListPausedError extends Error {}
 

@@ -20,6 +20,7 @@ import onboardingRouter from "./onboarding.js";
 import { registerAllTools } from "../tools/index.js";
 import { register as registerNytSync } from "../tools/nyt-sync.js";
 import { createSessionStore } from "./mcp-sessions.js";
+import { styleGuideInstructions } from "../style-guide.js";
 import { isGoogleEnabled } from "./auth/providers/google.js";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -153,7 +154,8 @@ app.use(onboardingRouter);
 const mcpSessions = createSessionStore(); // sessionId → { server, transport, userId }, owned per user
 
 function createMcpServer(userId) {
-  const mcpServer = new McpServer({ name: "anylist-mcp-server", version: "1.9.6" });
+  // The style guide is re-read for each session, so an edit to the file applies to new sessions.
+  const mcpServer = new McpServer({ name: "anylist-mcp-server", version: "1.9.6" }, { instructions: styleGuideInstructions() });
   registerAllTools(mcpServer, () => getOrCreateSession(userId));
   // NYT Cooking sync needs per-user credentials and state, so it exists only in HTTP mode.
   registerNytSync(mcpServer, () => getOrCreateSession(userId), nytStoreFor(userId));

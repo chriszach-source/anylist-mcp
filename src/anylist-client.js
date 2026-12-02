@@ -1,12 +1,66 @@
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import AnyList from '../anylist-js/lib/index.js';
 import { normalizeRecipe } from './recipe-normalizer.js';
-import { installDownloadGuard, READ_MAX_AGE_MS, WRITE_MAX_AGE_MS } from './anylist-download-guard.js';
+import { installDownloadGuard, READ_MAX_AGE_MS, WRITE_MAX_AGE_MS, LIST_READ_MAX_AGE_MS } from './anylist-download-guard.js';
 
 // Load the helpers the anylist-js library uses, resolved the same way it resolves them.
 const requireFromAnyList = createRequire(new URL('../anylist-js/lib/index.js', import.meta.url));
 const FormData = requireFromAnyList('form-data');
 const uuid = requireFromAnyList('./uuid');
+
+// AnyList Web derives each item's category-assignment ID from the category
+// group ID with this UUIDv5 namespace, so an item has one assignment per group.
+const CATEGORY_ASSIGNMENT_NAMESPACE = '08e5c5bd-cd69-4454-a1ff-d611b6d9abc0';
+// AnyList Web's namespaces for categorization-rule IDs (item name + group +
+// list) and for a list's default category set (list ID). From aioanylist.
+const CATEGORY_GROUP_NAMESPACE = 'f656a81f-0e0a-419a-a451-21f4f2eac51b';
+const CATEGORIZATION_RULE_NAMESPACE = 'f4338133-428d-4f0b-9402-7c9b23243f14';
+
+// Category match IDs AnyList treats as built-in; ListItem.category holds one of
+// these, or "other" for a custom category.
+const SYSTEM_CATEGORIES = new Set(["baby", "bakery", "beverages", "breakfast-and-cereal",
+  "condiments-oils-and-salad-dressings", "cooking-and-baking", "dairy", "frozen-foods",
+  "grains-pasta-and-side-dishes", "health-and-personal-care", "household-and-cleaning", "meat",
+  "pet-supplies", "produce", "seafood", "snacks-cookies-and-candy", "soups-and-canned-goods",
+  "wine-beer-spirits", "other"]);
+
+// ListItem fields anylist-js's Item doesn't carry. Copied from the loaded item
+// when an operation has to send the whole item, so the send doesn't drop them.
+const UNTRACKED_ITEM_FIELDS = ['recipeId', 'rawIngredient', 'priceMatchupTag', 'priceId', 'photoIds',
+  'eventId', 'priceQuantityPb', 'priceQuantityShouldOverrideItemQuantity', 'packageSizePb',
+  'pricePackageSizePb', 'pricePackageSizeShouldOverrideItemPackageSize', 'ingredients',
+  'itemQuantityShouldOverrideIngredientQuantity', 'itemPackageSizeShouldOverrideIngredientPackageSize',
+  'productUpc'];
+
+// anylist-js's Ingredient keeps the heading flag in _isHeading with no getter,
+// so `ingredient.isHeading` is always undefined. This is why reading a recipe
+// back showed its headings as plain ingredients.
+function ingredientIsHeading(ingredient) {
+  return Boolean(ingredient.isHeading ?? ingredient._isHeading);
+}
+
+function uuid5Hex(name, namespace) {
+  const hash = createHash('sha1')
+    .update(Buffer.from(namespace.replace(/-/g, ''), 'hex'))
+    .update(name, 'utf8')
+    .digest();
+  hash[6] = (hash[6] & 0x0f) | 0x50;
+  hash[8] = (hash[8] & 0x3f) | 0x80;
+  return hash.subarray(0, 16).toString('hex');
+}
+
+// The match ID AnyList groups an item under: a built-in category's system
+// slug, or a slug of a custom category's name ("Bulk Bins" -> "bulk-bins").
+function categoryMatchId(category) {
+  if (category.systemCategory) return category.systemCategory;
+  return String(category.name || '').toLowerCase().trim()
+    .replace(/[‘’]/g, "'").replace(/[–—]/g, '-')
+    .replace(/&/g, 'and')
+    .replace(/[^a-z0-9\s-]/g, '')
+    .replace(/[\s-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+}
 
 class AnyListClient {
   /**
@@ -16,10 +70,42 @@ class AnyListClient {
    */
   constructor({ username, password, defaultListName } = {}) {
     this.client = null;
-    this.targetList = null;
+    this._targetListId = null;
+    this._lastTargetList = null;
+    this._listsFetchedAt = 0;
     this._username = username || null;
     this._password = password || null;
     this.defaultListName = defaultListName || null;
+  }
+
+  /**
+   * The connected list, looked up by identifier on every access. anylist-js
+   * replaces `client.lists` with new objects on each refresh, so a cached
+   * List object goes stale. Falls back to the last object seen if the list
+   * isn't in `client.lists`. From linuxmaier/anylist-mcp#27.
+   */
+  get targetList() {
+    if (!this._targetListId) return null;
+    const current = this.client?.lists?.find(l => l.identifier === this._targetListId);
+    if (current) this._lastTargetList = current;
+    return this._lastTargetList;
+  }
+
+  set targetList(list) {
+    this._targetListId = list?.identifier ?? null;
+    this._lastTargetList = list ?? null;
+  }
+
+  // Re-read the lists, so changes made in the apps are seen. The library's
+  // websocket push is meant to do this, but rnilssoncx measured it not
+  // reaching a long-lived client (an item changed half an hour earlier still
+  // showed the old store), so don't rely on it. Calls a few seconds apart
+  // share one read. Only for clients without the download guard (tests);
+  // guarded clients refresh from the shared download in _syncLists.
+  async _refreshLists() {
+    if (Date.now() - this._listsFetchedAt < 5000) return;
+    await this.client.getLists();
+    this._listsFetchedAt = Date.now();
   }
 
   async connect(listName = null) {
@@ -77,14 +163,12 @@ class AnyListClient {
    * downloading again if the cached copy is older than the read max age. Between downloads the
    * List objects keep the library's local edits, so nothing this server wrote is lost.
    */
-  async _syncLists() {
-    if (!this._guard) return;
-    await this.client._getUserData(true, READ_MAX_AGE_MS, 'lists');
+  async _syncLists(maxAgeMs = READ_MAX_AGE_MS) {
+    if (!this._guard) return this._refreshLists();
+    await this.client._getUserData(true, maxAgeMs, 'lists');
     if (this._guard.version === this._listsVersion) return;
-    const name = this.targetList.name;
-    await this.client.getLists(false);
+    await this.client.getLists(false); // targetList finds the new List object by identifier
     this._listsVersion = this._guard.version;
-    this.targetList = this.client.getListByName(name) || this.targetList;
   }
 
   /** Recipes from the cached account download, refreshed when older than maxAgeMs. */
@@ -228,24 +312,24 @@ class AnyListClient {
         if (existingItem.checked) {
           // Uncheck the item to make it active again
           existingItem.checked = false;
-          existingItem.quantity = quantity; // Update quantity if needed
           if (notes !== null) {
             existingItem.details = notes;
           }
 
           console.error(`Unchecked existing item: ${existingItem.name}`);
-          existingItem.save();
+          await this._saveItem(existingItem);
+          await this._setQuantityIfChanged(existingItem, quantity);
         } else {
 
           // Item already exists and is unchecked, no action needed
           console.error(`Item "${itemName}" already exists and is active`);
-          existingItem.quantity = quantity;
           if (notes !== null) {
             existingItem.details = notes;
           }
           // Category not used if item already has a category
 
-          existingItem.save();
+          if (existingItem._fieldsToUpdate?.length) await this._saveItem(existingItem);
+          await this._setQuantityIfChanged(existingItem, quantity);
         }
       } else {
         // Item doesn't exist, create new one
@@ -253,8 +337,8 @@ class AnyListClient {
         if (notes !== null) {
           itemOptions.details = notes;
         }
-        if (category !== "other") {
-          itemOptions.categoryMatchId = category;
+        if (category && category !== "other") {
+          Object.assign(itemOptions, this._categoryFields(category, []));
         }
         // Carry the quantity through creation so it lands in quantityPb.rawQuantity
         // (List.addItem encodes the item). Bare "1" is AnyList's default, so skip it.
@@ -369,7 +453,7 @@ class AnyListClient {
     }
   }
 
-  async getItems(includeChecked = false, includeNotes = false) {
+  async getItems(includeChecked = false, includeNotes = false, storeName = null) {
     if (!this.targetList) {
       const error = new Error('Not connected to any list. Call connect() first.');
       console.error(error.message);
@@ -377,6 +461,8 @@ class AnyListClient {
     }
 
     try {
+      // Shopping lists change in the apps more than recipes do, so read them fresher.
+      if (this._guard) await this._syncLists(LIST_READ_MAX_AGE_MS);
       // Get all items from the list
       const items = this.targetList.items || [];
 
@@ -391,14 +477,25 @@ class AnyListClient {
           name: item.name,
           quantity: item.quantity ?? null,
           checked: item.checked || false,
-          category: item.categoryMatchId || 'other'
+          category: this._categoryNameForItem(item, storeName && this._findStore(storeName) ? storeName : null)
         };
         if (includeNotes && item.details) {
           result.note = item.details;
         }
-        const store = (this.targetList.stores || []).find(s => s.identifier === item.storeIds[0]);
-        result.store = store ? store.name : null;
-        
+        const stores = this.targetList.stores || [];
+        result.stores = (item.storeIds || [])
+          .map(id => stores.find(s => s.identifier === id))
+          .filter(Boolean)
+          .map(s => s.name);
+        const prices = this._itemPrices(item).filter(p => p.amount != null);
+        const main = prices.find(p => !p.storeId);
+        result.price = main ? main.amount : null;
+        const storePrices = prices.filter(p => p.storeId).map(p => ({
+          store: stores.find(s => s.identifier === p.storeId)?.name || 'unknown store',
+          amount: p.amount,
+        }));
+        if (storePrices.length > 0) result.storePrices = storePrices;
+
         return result;
       });
     } catch (error) {
@@ -447,16 +544,23 @@ class AnyListClient {
     if (!item) {
       throw new Error(`Item "${itemName}" not found in list`);
     }
-    let storeIds = [];
-    if (storeName) {
-      const store = this.targetList.findStoreByName(storeName);
-      if (!store) {
-        const available = (this.targetList.stores || []).map(s => s.name).join(', ') || 'none';
-        throw new Error(`Store "${storeName}" not found. Available stores: ${available}`);
-      }
-      storeIds = [store.identifier];
-    }
+    const storeIds = storeName ? [this._requireStore(storeName).identifier] : [];
     await item.setStores(storeIds);
+  }
+
+  // Case-insensitive, like the tool's store validation.
+  _findStore(storeName) {
+    const target = String(storeName || '').trim().toLowerCase();
+    return (this.targetList.stores || []).find(s => s.name.trim().toLowerCase() === target) || null;
+  }
+
+  _requireStore(storeName) {
+    const store = this._findStore(storeName);
+    if (!store) {
+      const available = (this.targetList.stores || []).map(s => s.name).join(', ') || 'none';
+      throw new Error(`Store "${storeName}" not found. Available stores: ${available}`);
+    }
+    return store;
   }
 
   async createStore(storeName) {
@@ -464,7 +568,28 @@ class AnyListClient {
       throw new Error('Not connected to any list. Call connect() first.');
     }
     try {
-      const store = await this.targetList.createStore(storeName);
+      const cleanName = String(storeName || '').trim();
+      if (!cleanName) throw new Error('Store name is required.');
+      const stores = this.targetList.stores || (this.targetList.stores = []);
+      if (stores.some(s => s.name.toLowerCase() === cleanName.toLowerCase())) {
+        throw new Error('a store with that name already exists');
+      }
+      // anylist-js has no store creation, so send AnyList Web's new-store
+      // operation: a StoreOperation on the v2 endpoint, placed after the
+      // list's other stores.
+      const { protobuf, uid } = this.client;
+      const store = {
+        identifier: uuid(),
+        listId: this.targetList.identifier,
+        name: cleanName,
+        sortIndex: stores.reduce((max, s) => Math.max(max, s.sortIndex ?? -1), -1) + 1,
+      };
+      const op = new protobuf.PBListOperation();
+      op.setMetadata({ operationId: uuid(), handlerId: 'new-store', userId: uid, operationClass: 1 });
+      op.setListId(this.targetList.identifier);
+      op.setUpdatedStore(new protobuf.PBStore(store));
+      await this._postListOps([op], 'data/shopping-lists/update-v2');
+      stores.push(store);
       console.error(`Created store: ${store.name}`);
       return store;
     } catch (error) {
@@ -486,6 +611,437 @@ class AnyListClient {
     } catch (error) {
       throw new Error(`Failed to delete store "${storeName}": ${error.message}`);
     }
+  }
+
+  // ===== CATEGORIES =====
+  //
+  // Each list has one or more category groups (most have one), each holding
+  // the list's categories, built-in and custom. An item records the category
+  // it's in twice: a categoryAssignment per group (group ID + category ID) and
+  // a categoryMatchId (the category's slug), which the apps use to group it.
+
+  // The list's main category set: the one its settings select, else the one
+  // AnyList derives from the list ID, else the first.
+  _mainCategoryGroup() {
+    const groups = this.targetList.categoryGroups || [];
+    const settings = (this.client?._userData?.listSettingsResponse?.settings || [])
+      .find(s => s.listId === this.targetList.identifier);
+    const derivedId = uuid5Hex(this.targetList.identifier, CATEGORY_GROUP_NAMESPACE);
+    return groups.find(g => g.identifier === settings?.listCategoryGroupId)
+      || groups.find(g => g.identifier === derivedId)
+      || groups[0]
+      || null;
+  }
+
+  // The list's store filters. anylist-js doesn't load them, so read them from
+  // the loaded user data.
+  _storeFilters() {
+    const response = (this.client?._userData?.shoppingListsResponse?.listResponses || [])
+      .find(r => r.listId === this.targetList.identifier);
+    return response?.storeFilters || [];
+  }
+
+  /**
+   * A store's own category set (for example, Costco's aisles), or null if the
+   * store doesn't have one. In AnyList a store's set is chosen on the store
+   * filter for that store, so it's found through the filter.
+   */
+  _storeCategoryGroup(storeName) {
+    const store = this._requireStore(storeName);
+    const groups = this.targetList.categoryGroups || [];
+    const main = this._mainCategoryGroup();
+    for (const filter of this._storeFilters()) {
+      if (!(filter.storeIds || []).includes(store.identifier) || !filter.listCategoryGroupId) continue;
+      const group = groups.find(g => g.identifier === filter.listCategoryGroupId);
+      if (group && group !== main) return group;
+    }
+    return null;
+  }
+
+  // The category set to use: the store's own set when a store is named,
+  // else the list's main set.
+  _categoryGroupFor(storeName = null) {
+    if (!storeName) return this._mainCategoryGroup();
+    const group = this._storeCategoryGroup(storeName);
+    if (!group) {
+      throw new Error(`${this._requireStore(storeName).name} doesn't have its own category set on list "${this.targetList.name}". `
+        + 'In the AnyList app, give its store filter a category set first, or leave out store_name to use the list\'s main categories.');
+    }
+    return group;
+  }
+
+  // Each category set, in AnyList order, with the stores whose filter uses it.
+  getCategories(storeName = null) {
+    if (!this.targetList) {
+      throw new Error('Not connected to any list. Call connect() first.');
+    }
+    const sorted = group => [...group.categories]
+      .sort((a, b) => (a.sortIndex ?? 0) - (b.sortIndex ?? 0))
+      .map(c => c.name);
+    if (storeName) {
+      const group = this._categoryGroupFor(storeName);
+      return [{ group: group.name, stores: [this._requireStore(storeName).name], categories: sorted(group) }];
+    }
+    const stores = this.targetList.stores || [];
+    const filters = this._storeFilters();
+    const main = this._mainCategoryGroup();
+    const groups = this.targetList.categoryGroups || [];
+    return [main, ...groups.filter(g => g !== main)].filter(Boolean).map(group => ({
+      group: group.name,
+      stores: group === main ? [] : stores
+        .filter(st => filters.some(f => f.listCategoryGroupId === group.identifier && (f.storeIds || []).includes(st.identifier)))
+        .map(st => st.name),
+      categories: sorted(group),
+    }));
+  }
+
+  /**
+   * Find a category by its name ("Dairy", "Aisle 12") or, for built-in
+   * categories, its slug ("dairy"): in the store's own set when a store is
+   * named, else in the list's main set. Returns { group, category } or null.
+   */
+  findCategory(nameOrSlug, storeName = null) {
+    if (!this.targetList || !nameOrSlug) return null;
+    const group = this._categoryGroupFor(storeName);
+    if (!group) return null;
+    const target = String(nameOrSlug).trim().toLowerCase();
+    const category = group.categories.find(c => c.name.trim().toLowerCase() === target)
+      || group.categories.find(c => categoryMatchId(c) === target);
+    return category ? { group, category } : null;
+  }
+
+  _requireCategory(nameOrSlug, storeName = null) {
+    const found = this.findCategory(nameOrSlug, storeName);
+    if (!found) {
+      const available = this.getCategories(storeName)[0]?.categories.join(', ') || 'none';
+      const where = storeName ? `${this._requireStore(storeName).name}'s categories` : `list "${this.targetList.name}"`;
+      throw new Error(`Category "${nameOrSlug}" not found in ${where}. Available categories: ${available}`);
+    }
+    return found;
+  }
+
+  // The item's assignments with the one for `group` set to `category`;
+  // assignments in other sets are kept. Assignment IDs are derived from the
+  // set's ID the way AnyList Web derives them.
+  _withAssignment(currentAssignments, group, category) {
+    return [
+      ...currentAssignments.filter(a => a.categoryGroupId !== group.identifier),
+      {
+        identifier: uuid5Hex(group.identifier, CATEGORY_ASSIGNMENT_NAMESPACE),
+        categoryGroupId: group.identifier,
+        categoryId: category.identifier,
+      },
+    ];
+  }
+
+  // The ListItem fields that put a new item in a main-set category: its
+  // assignment, match ID, and the legacy `category` field ("other" for a
+  // custom category).
+  _categoryFields(nameOrSlug, currentAssignments) {
+    const { group, category } = this._requireCategory(nameOrSlug);
+    const matchId = categoryMatchId(category);
+    return {
+      categoryAssignments: this._withAssignment(currentAssignments, group, category),
+      categoryMatchId: matchId,
+      category: SYSTEM_CATEGORIES.has(matchId) ? matchId : 'other',
+    };
+  }
+
+  // The name of the category an item shows under: from its assignment in the
+  // store's own set when a store is named, else the main set, then the other
+  // sets; else from its match ID; else the match ID itself.
+  _categoryNameForItem(item, storeName = null) {
+    const main = this._mainCategoryGroup();
+    const preferred = storeName ? this._storeCategoryGroup(storeName) : null;
+    const groups = [preferred, main, ...(this.targetList.categoryGroups || [])]
+      .filter((g, i, all) => g && all.indexOf(g) === i);
+    for (const group of groups) {
+      const assignment = (item.categoryAssignments || []).find(a => a.categoryGroupId === group.identifier);
+      const category = assignment && group.categories.find(c => c.identifier === assignment.categoryId);
+      if (category) return category.name;
+    }
+    const matchId = item.categoryMatchId || 'other';
+    for (const group of groups) {
+      const category = group.categories.find(c => categoryMatchId(c) === matchId);
+      if (category) return category.name;
+    }
+    return matchId;
+  }
+
+  /**
+   * Move an existing item to another category, the way AnyList Web does: an
+   * update-list-item-category-assignment operation with the whole item and
+   * its new assignment, then, for the main set, set-list-item-category-match-id
+   * with the whole item and the new match ID in originalValue. A store's own
+   * set has no match ID, so a move there sends only the assignment
+   * (rnilssoncx/anylist-mcp's live-tested sequence). Then the categorization
+   * rule, so the category sticks the next time the item is added.
+   */
+  async setItemCategory(itemName, nameOrSlug, storeName = null) {
+    if (!this.targetList) {
+      throw new Error('Not connected to any list. Call connect() first.');
+    }
+    const item = this.targetList.getItemByName(itemName);
+    if (!item) {
+      throw new Error(`Item "${itemName}" not found in list`);
+    }
+    const { group, category } = this._requireCategory(nameOrSlug, storeName);
+    const { protobuf, uid } = this.client;
+
+    item._categoryAssignments = this._withAssignment(item.categoryAssignments || [], group, category);
+    const assignmentOp = new protobuf.PBListOperation();
+    assignmentOp.setMetadata({ operationId: uuid(), handlerId: 'update-list-item-category-assignment', userId: uid });
+    assignmentOp.setListId(this.targetList.identifier);
+    assignmentOp.setListItemId(item.identifier);
+    assignmentOp.setListItem(this._encodeFullItem(item));
+    const ops = [assignmentOp];
+
+    if (group === this._mainCategoryGroup()) {
+      const matchId = categoryMatchId(category);
+      item._categoryMatchId = matchId;
+      item._category = SYSTEM_CATEGORIES.has(matchId) ? matchId : 'other';
+      const matchOp = new protobuf.PBListOperation();
+      matchOp.setMetadata({ operationId: uuid(), handlerId: 'set-list-item-category-match-id', userId: uid });
+      matchOp.setListId(this.targetList.identifier);
+      matchOp.setListItemId(item.identifier);
+      matchOp.setListItem(this._encodeFullItem(item));
+      matchOp.setOriginalValue(matchId);
+      ops.push(matchOp);
+    }
+
+    await this._postListOps(ops);
+    item._fieldsToUpdate = (item._fieldsToUpdate || []).filter(f => f !== 'categoryMatchId');
+    await this._saveCategorizationRules(item.name, [{ groupId: group.identifier, categoryId: category.identifier }]);
+    return this._categoryNameForItem(item, storeName);
+  }
+
+  // Whether the list remembers item categories (the app's "Remember Item
+  // Categories" setting). On unless the list's settings turn it off.
+  _remembersCategories() {
+    const settings = this.client?._userData?.listSettingsResponse?.settings || [];
+    const forList = settings.find(s => s.listId === this.targetList.identifier);
+    return forList?.shouldRememberItemCategories !== false;
+  }
+
+  /**
+   * Save AnyList's categorization rule for an item name in each given category
+   * group, as the apps do after a category change, so the item lands in the
+   * same category the next time anyone adds it. Rule IDs are derived the way
+   * AnyList Web derives them, so a later save replaces rather than duplicates.
+   * Format from BookCatKid/aioanylist; rnilssoncx/anylist-mcp writes the same
+   * rule after every move.
+   */
+  async _saveCategorizationRules(itemName, assignments) {
+    if (!this._remembersCategories() || assignments.length === 0) return;
+    const { protobuf, uid } = this.client;
+    const listId = this.targetList.identifier;
+    const ops = assignments.map(({ groupId, categoryId }) => {
+      const op = new protobuf.PBListOperation();
+      op.setMetadata({ operationId: uuid(), handlerId: 'save-categorization-rule', userId: uid, operationClass: 5 });
+      op.setListId(listId);
+      op.setUpdatedCategorizationRule(new protobuf.PBListCategorizationRule({
+        identifier: uuid5Hex(String(itemName).toLowerCase() + groupId + listId, CATEGORIZATION_RULE_NAMESPACE),
+        listId,
+        categoryGroupId: groupId,
+        itemName: String(itemName).toLowerCase(),
+        categoryId,
+      }));
+      return op;
+    });
+    await this._postListOps(ops, 'data/shopping-lists/update-v2');
+  }
+
+  // ===== ITEM EDITS =====
+
+  // anylist-js's save() sends every field changed since the item was loaded
+  // and never clears that record, so a second save would resend old changes.
+  async _saveItem(item) {
+    await item.save();
+    item._fieldsToUpdate = [];
+  }
+
+  /**
+   * Set an existing item's quantity with set-list-item-quantity-v2, the
+   * operation AnyList Web sends. The library's set-list-item-quantity writes
+   * only a legacy field the apps don't show (found and checked live by
+   * rnilssoncx/anylist-mcp, 2026-10-26). Sends a partial item, so nothing else
+   * is overwritten.
+   */
+  async _setQuantity(item, quantity) {
+    const raw = String(quantity ?? '').trim();
+    if (!raw) throw new Error('Quantity is required.');
+    const parts = raw.match(/^(\d+(?:[.,/]\d+)?)\s*(.*)$/);
+    const quantityPb = { rawQuantity: raw };
+    if (parts) {
+      quantityPb.amount = parts[1];
+      if (parts[2]) quantityPb.unit = parts[2];
+    }
+    const { protobuf, uid } = this.client;
+    const op = new protobuf.PBListOperation();
+    op.setMetadata({ operationId: uuid(), handlerId: 'set-list-item-quantity-v2', userId: uid });
+    op.setListId(this.targetList.identifier);
+    op.setListItemId(item.identifier);
+    op.setListItem(new protobuf.ListItem({
+      identifier: item.identifier,
+      listId: this.targetList.identifier,
+      quantityPb,
+      deprecatedQuantity: raw,
+    }));
+    await this._postListOps([op]);
+    item._quantity = raw;
+  }
+
+  async _setQuantityIfChanged(item, quantity) {
+    if (quantity == null) return;
+    if (String(item.quantity ?? '').trim() === String(quantity).trim()) return;
+    // A new item's default of 1 shouldn't overwrite a quantity the item has.
+    if (Number(quantity) === 1 && item.quantity) return;
+    await this._setQuantity(item, quantity);
+  }
+
+  /**
+   * Change an item already on the list: its name, quantity, or notes. Only the
+   * fields given change. A rename keeps the item's categories remembered under
+   * the new name. A name another item has (checked off or not) is refused.
+   */
+  async updateItem(itemName, { newName, quantity, notes } = {}) {
+    if (!this.targetList) {
+      throw new Error('Not connected to any list. Call connect() first.');
+    }
+    const item = this.targetList.getItemByName(itemName);
+    if (!item) {
+      throw new Error(`Item "${itemName}" not found in list`);
+    }
+    const cleanName = newName == null ? null : String(newName).trim();
+    if (newName != null && !cleanName) throw new Error('New name is blank.');
+    if (cleanName && cleanName !== item.name) {
+      const clash = this.targetList.items.find(i => i !== item && i.name.trim().toLowerCase() === cleanName.toLowerCase());
+      if (clash) {
+        throw new Error(`An item named "${clash.name}" is already on the list${clash.checked ? ' (checked off)' : ''}`);
+      }
+      item.name = cleanName;
+    }
+    if (notes != null) item.details = String(notes);
+    if (item._fieldsToUpdate?.length) await this._saveItem(item);
+    if (quantity != null) await this._setQuantity(item, quantity);
+    if (cleanName && cleanName.toLowerCase() !== String(itemName).toLowerCase()) {
+      await this._saveCategorizationRules(cleanName, (item.categoryAssignments || [])
+        .map(a => ({ groupId: a.categoryGroupId, categoryId: a.categoryId })));
+    }
+    return { name: item.name, quantity: item.quantity, notes: item.details || '' };
+  }
+
+  // Add a category to the list's main set, or with storeName, to that
+  // store's own set (an aisle, say), after the set's other categories.
+  async createCategory(name, storeName = null) {
+    if (!this.targetList) {
+      throw new Error('Not connected to any list. Call connect() first.');
+    }
+    const group = this._categoryGroupFor(storeName);
+    const cleanName = String(name || '').trim();
+    if (group && group.categories.some(c => c.name.trim().toLowerCase() === cleanName.toLowerCase())) {
+      throw new Error(`Category "${cleanName}" already exists in ${storeName ? `${this._requireStore(storeName).name}'s categories` : `list "${this.targetList.name}"`}`);
+    }
+    const sortIndex = group ? group.categories.reduce((max, c) => Math.max(max, c.sortIndex ?? -1), -1) + 1 : 0;
+    return this.targetList.createCategory({ name: cleanName, categoryGroupId: group?.identifier, sortIndex });
+  }
+
+  // ===== PRICES =====
+  //
+  // AnyList keeps prices per store on each item: ListItem.prices holds one
+  // PBItemPrice per storeId. The entry with no storeId is the item's main
+  // price, the one the apps show when the list isn't filtered to a store; a
+  // store's entry shows only under that store's filter. anylist-js's Item
+  // doesn't carry prices, so they're read from the raw user-data snapshot and
+  // kept in step locally after each write. Adapted from Josephtd8421's
+  // anylist-mcp fork (https://github.com/Josephtd8421/anylist-mcp/pull/2).
+
+  // The loaded (raw protobuf) copy of an item, or null if it was added after
+  // the snapshot was taken.
+  _rawItem(item) {
+    const rawList = (this.client?._userData?.shoppingListsResponse?.newLists || [])
+      .find(l => l.identifier === this.targetList.identifier);
+    return (rawList?.items || []).find(i => i.identifier === item.identifier) || null;
+  }
+
+  _itemPrices(item) {
+    const rawItem = this._rawItem(item);
+    if (rawItem) return rawItem.prices || (rawItem.prices = []);
+    this._newItemPrices ??= new Map();
+    if (!this._newItemPrices.has(item.identifier)) this._newItemPrices.set(item.identifier, []);
+    return this._newItemPrices.get(item.identifier);
+  }
+
+  /**
+   * Set (or clear, with null or 0) an item's main price, or with `storeName`,
+   * that store's price.
+   */
+  async setItemPrice(itemName, amount, storeName = null) {
+    if (!this.targetList) {
+      throw new Error('Not connected to any list. Call connect() first.');
+    }
+    const item = this.targetList.getItemByName(itemName);
+    if (!item) {
+      throw new Error(`Item "${itemName}" not found in list`);
+    }
+    if (amount != null && !(Number.isFinite(Number(amount)) && Number(amount) >= 0)) {
+      throw new Error(`Invalid price "${amount}"`);
+    }
+    const storeId = storeName ? this._requireStore(storeName).identifier : '';
+    const prices = this._itemPrices(item);
+
+    // save-item-price replaces the store's whole price entry, so carry over its
+    // details and date. An entry with no amount is how AnyList removes a price.
+    const index = prices.findIndex(p => (p.storeId || '') === storeId);
+    const clearing = amount == null || Number(amount) === 0;
+    const itemPrice = { storeId: storeId || null };
+    if (!clearing) {
+      itemPrice.amount = Number(amount);
+      if (index >= 0 && prices[index].details) itemPrice.details = prices[index].details;
+      if (index >= 0 && prices[index].date) itemPrice.date = prices[index].date;
+    }
+
+    const { protobuf, uid } = this.client;
+    const op = new protobuf.PBListOperation();
+    op.setMetadata({ operationId: uuid(), handlerId: 'save-item-price', userId: uid });
+    op.setListId(this.targetList.identifier);
+    op.setListItemId(item.identifier);
+    op.setItemPrice(new protobuf.PBItemPrice(itemPrice));
+    await this._postListOps([op]);
+
+    if (clearing) {
+      if (index >= 0) prices.splice(index, 1);
+    } else if (index >= 0) {
+      prices[index] = itemPrice;
+    } else {
+      prices.push(itemPrice);
+    }
+  }
+
+  // ===== LIST OPERATION HELPERS =====
+
+  // The whole item, for operations that carry it: the fields anylist-js
+  // tracks, plus the ones it doesn't from the loaded copy, plus prices.
+  _encodeFullItem(item) {
+    const encoded = item._encode();
+    const raw = this._rawItem(item);
+    if (raw) {
+      for (const field of UNTRACKED_ITEM_FIELDS) {
+        if (raw[field] != null) encoded[field] = raw[field];
+      }
+    }
+    encoded.prices = this._itemPrices(item).map(p => new this.client.protobuf.PBItemPrice(p));
+    return encoded;
+  }
+
+  async _postListOps(ops, path = 'data/shopping-lists/update') {
+    const opList = new this.client.protobuf.PBListOperationList();
+    opList.setOperations(ops);
+    const form = new FormData();
+    form.append('operations', opList.toBuffer());
+    await this.client.client.post(path, { body: form });
+    // These operations don't update the loaded List objects, so the next read must download.
+    this._invalidate();
   }
 
   // ===== RECIPES =====
@@ -519,6 +1075,15 @@ class AnyListClient {
     }
   }
 
+  // Full details of every recipe, from one fetch (for the style audit).
+  async getAllRecipeDetails() {
+    if (!this.client) {
+      throw new Error('Not connected. Call connect() first.');
+    }
+    const recipes = await this._recipes(READ_MAX_AGE_MS, 'recipes.all');
+    return recipes.map(r => this._recipeDetails(r));
+  }
+
   async getRecipeDetails(recipeName) {
     if (!this.client) {
       throw new Error('Not connected. Call connect() first.');
@@ -529,34 +1094,38 @@ class AnyListClient {
       if (!recipe) {
         throw new Error(`Recipe "${recipeName}" not found`);
       }
-      return {
-        identifier: recipe.identifier,
-        name: recipe.name,
-        note: recipe.note || null,
-        sourceName: recipe.sourceName || null,
-        sourceUrl: recipe.sourceUrl || null,
-        rating: recipe.rating || null,
-        prepTime: recipe.prepTime || null,
-        cookTime: recipe.cookTime || null,
-        servings: recipe.servings || null,
-        nutritionalInfo: recipe.nutritionalInfo || null,
-        createdAt: recipe.creationTimestamp
-          ? new Date(recipe.creationTimestamp * 1000).toISOString()
-          : (recipe.timestamp ? new Date(recipe.timestamp * 1000).toISOString() : null),
-        ingredients: recipe.ingredients ? recipe.ingredients.map(i => ({
-          rawIngredient: i.rawIngredient || null,
-          name: i.name || null,
-          quantity: i.quantity || null,
-          note: i.note || null,
-          isHeading: Boolean(i.isHeading),
-        })) : [],
-        photoUrls: recipe.photoUrls || [],
-        photoIds: recipe.photoIds || [],
-        preparationSteps: recipe.preparationSteps || [],
-      };
+      return this._recipeDetails(recipe);
     } catch (error) {
       throw new Error(`Failed to get recipe details: ${error.message}`);
     }
+  }
+
+  _recipeDetails(recipe) {
+    return {
+      identifier: recipe.identifier,
+      name: recipe.name,
+      note: recipe.note || null,
+      sourceName: recipe.sourceName || null,
+      sourceUrl: recipe.sourceUrl || null,
+      rating: recipe.rating || null,
+      prepTime: recipe.prepTime || null,
+      cookTime: recipe.cookTime || null,
+      servings: recipe.servings || null,
+      nutritionalInfo: recipe.nutritionalInfo || null,
+      createdAt: recipe.creationTimestamp
+        ? new Date(recipe.creationTimestamp * 1000).toISOString()
+        : (recipe.timestamp ? new Date(recipe.timestamp * 1000).toISOString() : null),
+      ingredients: recipe.ingredients ? recipe.ingredients.map(i => ({
+        rawIngredient: i.rawIngredient || null,
+        name: i.name || null,
+        quantity: i.quantity || null,
+        note: i.note || null,
+        isHeading: ingredientIsHeading(i),
+      })) : [],
+      photoUrls: recipe.photoUrls || [],
+      photoIds: recipe.photoIds || [],
+      preparationSteps: recipe.preparationSteps || [],
+    };
   }
 
   async importRecipeFromUrl(url) {
@@ -795,6 +1364,110 @@ class AnyListClient {
       this._invalidate();
       throw new Error(`Failed to update recipe: ${error.message}`);
     }
+  }
+
+  /**
+   * Every ingredient line across recipes, for reviewing or cleaning them up in
+   * bulk. `search` keeps lines whose quantity, name, or note contains it;
+   * `recipeName` keeps one recipe; `since` (YYYY-MM-DD) keeps recipes created
+   * on or after that date. Line numbers count from 1 and include headings.
+   * Idea from djbrinkerhoff/anylist-mcp's list_ingredients.
+   */
+  async listIngredients({ search = null, recipeName = null, since = null } = {}) {
+    if (!this.client) {
+      throw new Error('Not connected. Call connect() first.');
+    }
+    let recipes = await this._recipes(READ_MAX_AGE_MS, 'recipes.list_ingredients');
+    if (recipeName) {
+      recipes = recipes.filter(r => r.name && r.name.toLowerCase() === recipeName.toLowerCase());
+      if (recipes.length === 0) throw new Error(`Recipe "${recipeName}" not found`);
+    }
+    if (since) {
+      const cutoff = Date.parse(since.length === 10 ? `${since}T00:00:00` : since) / 1000;
+      if (Number.isNaN(cutoff)) throw new Error(`Invalid date "${since}". Use YYYY-MM-DD.`);
+      // Recipes with no creation time are left out: their other timestamp moves on every edit.
+      recipes = recipes.filter(r => r.creationTimestamp && r.creationTimestamp >= cutoff);
+    }
+    const needle = search ? search.toLowerCase() : null;
+    const rows = [];
+    for (const recipe of recipes) {
+      recipe.ingredients.forEach((ing, index) => {
+        const row = {
+          recipe: recipe.name,
+          line: index + 1,
+          isHeading: ingredientIsHeading(ing),
+          quantity: ing.quantity || '',
+          name: ing.name || ing.rawIngredient || '',
+          note: ing.note || '',
+        };
+        if (needle && ![row.quantity, row.name, row.note].some(v => v.toLowerCase().includes(needle))) return;
+        rows.push(row);
+      });
+    }
+    return rows;
+  }
+
+  /**
+   * Edit ingredient lines in place across recipes. Each edit names a recipe,
+   * a line number, and the line's current name (a guard, so a list that
+   * changed since it was read isn't edited blindly), plus the fields to set:
+   * quantity, name, note, isHeading. Only those fields change; each line keeps
+   * its identifier and position, so items on a shopping list stay linked to
+   * it. One save per recipe. Edits that don't match are reported, not guessed.
+   */
+  async editIngredients(edits = []) {
+    if (!this.client) {
+      throw new Error('Not connected. Call connect() first.');
+    }
+    const recipes = await this._recipes(WRITE_MAX_AGE_MS, 'recipes.edit_ingredients');
+    const results = [];
+    const byRecipe = new Map();
+    for (const [order, original] of edits.entries()) {
+      const edit = { ...original, order };
+      const matches = recipes.filter(r => r.name && r.name.toLowerCase() === String(edit.recipe || '').toLowerCase());
+      if (matches.length !== 1) {
+        results.push({ ...edit, outcome: matches.length === 0 ? 'recipe not found' : `${matches.length} recipes have this name` });
+        continue;
+      }
+      if (!byRecipe.has(matches[0])) byRecipe.set(matches[0], []);
+      byRecipe.get(matches[0]).push(edit);
+    }
+    for (const [recipe, recipeEdits] of byRecipe) {
+      let changed = false;
+      for (const edit of recipeEdits) {
+        const ing = recipe.ingredients[edit.line - 1];
+        const current = ing ? (ing.name || ing.rawIngredient || '') : null;
+        if (!ing) {
+          results.push({ ...edit, outcome: `no line ${edit.line} (the recipe has ${recipe.ingredients.length})` });
+          continue;
+        }
+        if (edit.currentName != null && current.trim().toLowerCase() !== String(edit.currentName).trim().toLowerCase()) {
+          results.push({ ...edit, outcome: `line ${edit.line} is now "${current}", not "${edit.currentName}"; skipped` });
+          continue;
+        }
+        if (edit.quantity !== undefined) ing._quantity = edit.quantity || null;
+        if (edit.name !== undefined) {
+          if (!String(edit.name).trim()) {
+            results.push({ ...edit, outcome: 'a line needs a name; skipped' });
+            continue;
+          }
+          ing._name = String(edit.name).trim();
+        }
+        if (edit.note !== undefined) ing._note = edit.note || null;
+        if (edit.isHeading !== undefined) ing._isHeading = Boolean(edit.isHeading);
+        // Kept in step with the fields, as the recipes tool builds it.
+        ing._rawIngredient = ing._isHeading
+          ? ing._name
+          : `${ing._quantity || ''} ${ing._name || ''}${ing._note ? `, ${ing._note}` : ''}`.trim();
+        changed = true;
+        results.push({ ...edit, outcome: 'updated' });
+      }
+      if (changed) {
+        await recipe.save();
+        this._cacheRecipe(recipe);
+      }
+    }
+    return results.sort((a, b) => a.order - b.order).map(({ order, ...rest }) => rest);
   }
 
   async deleteRecipe(recipeName) {

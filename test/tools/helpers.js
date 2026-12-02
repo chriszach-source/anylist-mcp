@@ -39,6 +39,7 @@ export class MockAnyListClient {
     this._collections = [];
     this._pendingImport = null;
     this._stores = [];
+    this._categories = defaultCategories();
   }
 
   reset() {
@@ -55,6 +56,7 @@ export class MockAnyListClient {
     this._collections = [];
     this._pendingImport = null;
     this._stores = [];
+    this._categories = defaultCategories();
   }
 
   async connect(listName = null) {
@@ -96,16 +98,18 @@ export class MockAnyListClient {
     this._items.splice(idx, 1);
   }
 
-  async getItems(includeChecked = false, includeNotes = false, includeStore = false) {
+  async getItems(includeChecked = false, includeNotes = false) {
     let items = [...this._items];
     if (!includeChecked) items = items.filter(i => !i.checked);
     return items.map(i => ({
       name: i.name,
       quantity: i.quantity || 1,
       checked: i.checked || false,
-      category: i.category || 'other',
+      category: this.findCategory(i.category)?.category.name || i.category || 'other',
       ...(includeNotes && i.notes ? { note: i.notes } : {}),
-      ...(includeStore && i.store ? { store: i.store } : {}),
+      stores: i.store ? [i.store] : [],
+      price: i.price ?? null,
+      ...(i.storePrices ? { storePrices: i.storePrices } : {}),
     }));
   }
 
@@ -113,6 +117,68 @@ export class MockAnyListClient {
     const item = this._items.find(i => i.name === name);
     if (!item) throw new Error(`Item "${name}" not found in list`);
     item.store = store || null;
+  }
+
+  _setFor(store) {
+    if (!store) return this._categories;
+    const key = Object.keys(this._storeCategories || {}).find(k => k.toLowerCase() === store.trim().toLowerCase());
+    if (!key) throw new Error(`${store} doesn't have its own category set on list "${this.targetList.name}".`);
+    return this._storeCategories[key];
+  }
+
+  getCategories(store = null) {
+    return [{ group: store ? `${store} aisles` : 'Default', stores: store ? [store] : [], categories: this._setFor(store).map(c => c.name) }];
+  }
+
+  findCategory(nameOrSlug, store = null) {
+    if (!nameOrSlug) return null;
+    const t = String(nameOrSlug).trim().toLowerCase();
+    const category = this._setFor(store).find(c => c.name.toLowerCase() === t || c.slug === t);
+    return category ? { group: { name: 'Default' }, category } : null;
+  }
+
+  async setItemCategory(name, category, store = null) {
+    const item = this._items.find(i => i.name === name);
+    if (!item) throw new Error(`Item "${name}" not found in list`);
+    const found = this.findCategory(category, store).category;
+    if (store) item.storeCategory = found.name;
+    else item.category = found.slug;
+    return found.name;
+  }
+
+  async updateItem(name, { newName, quantity, notes } = {}) {
+    const item = this._items.find(i => i.name === name);
+    if (!item) throw new Error(`Item "${name}" not found in list`);
+    if (newName != null) item.name = newName.trim();
+    if (quantity != null) item.quantity = quantity;
+    if (notes != null) item.notes = notes;
+    return { name: item.name, quantity: item.quantity, notes: item.notes || '' };
+  }
+
+  async setItemPrice(name, amount, store = null) {
+    const item = this._items.find(i => i.name === name);
+    if (!item) throw new Error(`Item "${name}" not found in list`);
+    if (store) {
+      item.storePrices = [...(item.storePrices || []).filter(p => p.store !== store), ...(amount ? [{ store, amount }] : [])];
+    } else {
+      item.price = amount ? amount : null;
+    }
+  }
+
+  async createStore(name) {
+    if (this._stores.some(s => s.name.toLowerCase() === name.toLowerCase())) {
+      throw new Error(`Failed to create store "${name}": a store with that name already exists`);
+    }
+    const store = { identifier: `store-${this._stores.length + 1}`, name };
+    this._stores.push(store);
+    return store;
+  }
+
+  async createCategory(name, store = null) {
+    if (this.findCategory(name, store)) throw new Error(`Category "${name}" already exists in list "${this.targetList.name}"`);
+    const category = { name, slug: name.toLowerCase().replace(/\s+/g, '-') };
+    this._setFor(store).push(category);
+    return category;
   }
 
   async getFavoriteItems() { return this._favorites; }
@@ -150,6 +216,30 @@ export class MockAnyListClient {
       if (value !== undefined) r[key] = value;
     }
     return { identifier: r.identifier, name: r.name };
+  }
+
+  async getAllRecipeDetails() {
+    return this._recipes.map(r => ({ preparationSteps: [], ingredients: [], ...r }));
+  }
+
+  async listIngredients({ search = null, recipeName = null } = {}) {
+    return this._recipes
+      .filter(r => !recipeName || r.name.toLowerCase() === recipeName.toLowerCase())
+      .flatMap(r => (r.ingredients || []).map((i, idx) => ({
+        recipe: r.name, line: idx + 1, isHeading: Boolean(i.isHeading),
+        quantity: i.quantity || '', name: i.name || '', note: i.note || '',
+      })))
+      .filter(row => !search || `${row.quantity} ${row.name} ${row.note}`.toLowerCase().includes(search.toLowerCase()));
+  }
+
+  async editIngredients(edits) {
+    return edits.map(e => {
+      const r = this._recipes.find(x => x.name.toLowerCase() === e.recipe.toLowerCase());
+      const ing = r?.ingredients?.[e.line - 1];
+      if (!ing) return { ...e, outcome: 'recipe not found' };
+      for (const k of ['quantity', 'name', 'note', 'isHeading']) if (e[k] !== undefined) ing[k] = e[k];
+      return { ...e, outcome: 'updated' };
+    });
   }
 
   async deleteRecipe(name) {
@@ -240,4 +330,10 @@ export class MockAnyListClient {
     if (idx === -1) throw new Error(`Recipe collection "${name}" not found`);
     this._collections.splice(idx, 1);
   }
+}
+
+function defaultCategories() {
+  return [
+    ['Produce', 'produce'], ['Dairy', 'dairy'], ['Meat', 'meat'], ['Bakery', 'bakery'], ['Other', 'other'],
+  ].map(([name, slug]) => ({ name, slug }));
 }

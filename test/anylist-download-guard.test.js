@@ -16,7 +16,7 @@ function makeAccount() {
   return {
     recipes: [
       { identifier: 'r-soup', name: 'Soup', note: 'Old note', sourceName: 'Mom', photoIds: ['p1'], ingredients: [{ identifier: 'i1', name: 'salt', rawIngredient: '1 tsp salt', quantity: '1 tsp' }], preparationSteps: ['Boil'] },
-      { identifier: 'r-pasta', name: 'Pasta', ingredients: [], preparationSteps: [] },
+      { identifier: 'r-pasta', name: 'Pasta', ingredients: [{ identifier: 'h1', name: 'Sauce', rawIngredient: 'Sauce', isHeading: true }, { identifier: 'i2', name: 'tomatoes', rawIngredient: '2 tomatoes', quantity: '2' }], preparationSteps: [] },
     ],
     collections: [{ identifier: 'c-1', name: 'Weeknight', timestamp: 1, recipeIds: ['r-pasta'] }],
     items: [],
@@ -97,6 +97,31 @@ describe('AnyList download guard', () => {
     await client.deleteRecipe('New 5');
     assert.equal((await client.getRecipes()).length, 6);
     assert.equal(downloads(), 1, 'the initial connect download serves every call');
+  });
+
+  it('reads headings back, and ingredient edits show without a download', async () => {
+    const { client, downloads } = env;
+    const pasta = await client.getRecipeDetails('Pasta');
+    assert.equal(pasta.ingredients[0].isHeading, true);
+    assert.equal(pasta.ingredients[1].isHeading, false);
+    const result = await client.editIngredients([{ recipe: 'Pasta', line: 2, currentName: 'tomatoes', note: 'crushed' }]);
+    assert.equal(result[0].outcome, 'updated');
+    assert.equal((await client.getRecipeDetails('Pasta')).ingredients[1].note, 'crushed');
+    assert.equal((await client.listIngredients({ search: 'tomatoes' }))[0].note, 'crushed');
+    assert.equal(downloads(), 1);
+  });
+
+  it('reads the shopping list within a minute, and downloads after list operations', async () => {
+    const { client, clock, account, downloads } = env;
+    account.items.push({ identifier: 'it-1', name: 'Milk', listId: 'l-1' });
+    clock.t += 30 * 1000;
+    assert.equal((await client.getItems()).length, 0, 'a 30-second-old copy is fresh enough');
+    clock.t += 40 * 1000;
+    assert.equal((await client.getItems()).length, 1);
+    assert.equal(downloads(), 2);
+    await client._postListOps([]);
+    await client.getItems();
+    assert.equal(downloads(), 3, 'a list operation makes the next read download');
   });
 
   it('downloads again once the cache is older than the max age', async () => {

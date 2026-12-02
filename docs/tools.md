@@ -26,13 +26,14 @@ Manage shopping lists and items.
 |-----------|------|----------|-------------|
 | `action` | enum | Yes | See actions below |
 | `list_name` | string | No | Target list (defaults to configured default) |
-| `name` | string | For item actions | Item name |
+| `name` | string | For item actions | Item name; the new store's or category's name for create_store and create_category |
 | `quantity` | number | No | Item quantity (add_item only, default 1) |
 | `notes` | string | No | Item notes (add_item only) |
 | `include_checked` | boolean | No | Include checked-off items (list_items only) |
 | `include_notes` | boolean | No | Include item notes in output (list_items only) |
-| `store_name` | string | No | Filter items by store (add_items, set_item_category only) |
-| `category` | string | No | Category for item (add_item only) |
+| `store_name` | string | No | add_item, add_items, set_item_store: store to assign (omit on set_item_store to clear). list_items: show only that store's items. set_item_price: set that store's price |
+| `category` | string | No | Category name as shown in AnyList, built-in or custom, or a built-in slug such as `dairy` (add_item, add_items, set_item_category). Applies to new items; use set_item_category for an item already on the list |
+| `price` | number | No | Price per item, e.g. 3.49 (set_item_price, add_item; 0 clears it). The item's main price unless store_name is given on set_item_price. Also accepted per entry in add_items |
 
 **Actions:**
 
@@ -44,7 +45,10 @@ Manage shopping lists and items.
 { "name": "shopping", "arguments": { "action": "list_items", "list_name": "Costco", "include_notes": true } }
 
 // Add an item
-{ "name": "shopping", "arguments": { "action": "add_item", "name": "Eggs", "quantity": 2, "notes": "organic", "store": "Costco"} }
+{ "name": "shopping", "arguments": { "action": "add_item", "name": "Eggs", "quantity": 2, "notes": "organic", "store_name": "Costco", "category": "Dairy", "price": 4.99 } }
+
+// List only the items assigned to one store
+{ "name": "shopping", "arguments": { "action": "list_items", "store_name": "Costco" } }
 
 // Check off an item (supports partial name matching)
 { "name": "shopping", "arguments": { "action": "check_item", "name": "Eggs" } }
@@ -61,11 +65,44 @@ Manage shopping lists and items.
 // Get recently added items for a list
 { "name": "shopping", "arguments": { "action": "get_recents" } }
 
-// Set store for an item
+// Set store for an item (omit store_name to clear it)
 { "name": "shopping", "arguments": { "action": "set_item_store", "name": "Milk", "store_name": "Costco" } }
 
-// Set category for an item
+// List stores, or add one
+{ "name": "shopping", "arguments": { "action": "list_stores" } }
+{ "name": "shopping", "arguments": { "action": "create_store", "name": "Trader Joe's" } }
+
+// List the list's categories (built-in and custom), or add a custom one
+{ "name": "shopping", "arguments": { "action": "list_categories" } }
+{ "name": "shopping", "arguments": { "action": "create_category", "name": "Bulk Bins" } }
+
+// Move an item already on the list to another category
+{ "name": "shopping", "arguments": { "action": "set_item_category", "name": "Milk", "category": "Dairy" } }
+
+// Set an item's main price, the one AnyList shows when the list isn't filtered
+// to a store. With store_name, set that store's price instead (AnyList shows it
+// only under that store's filter). 0 clears a price. list_items shows the main
+// price, then any store prices in brackets: "Apples $1.39 (Trader Joe's $1.99)".
+{ "name": "shopping", "arguments": { "action": "set_item_price", "name": "Milk", "price": 3.49 } }
+{ "name": "shopping", "arguments": { "action": "set_item_price", "name": "Milk", "price": 2.99, "store_name": "Costco" } }
+
+// Change an item already on the list: rename it, set its quantity, or set or
+// clear (with "") its notes. Only what you pass changes. A rename keeps the
+// item's remembered categories under the new name.
+{ "name": "shopping", "arguments": { "action": "update_item", "name": "Milk", "new_name": "Whole milk", "quantity": "2 gallons", "notes": "" } }
+
+// A store's own category set (its aisles, say). In AnyList a store gets one
+// through its store filter; set that up in the app first. With store_name,
+// list_categories, set_item_category, and create_category work in that set,
+// and list_items groups that store's items by it.
+{ "name": "shopping", "arguments": { "action": "list_categories", "store_name": "Costco" } }
+{ "name": "shopping", "arguments": { "action": "create_category", "name": "Aisle 12", "store_name": "Costco" } }
+{ "name": "shopping", "arguments": { "action": "set_item_category", "name": "Milk", "category": "Aisle 12", "store_name": "Costco" } }
 ```
+
+After set_item_category, AnyList is told to remember the item's category (its
+categorization rule), so the item lands there the next time anyone adds it,
+unless the list's "remember item categories" setting is off.
 
 ---
 
@@ -92,6 +129,8 @@ Manage AnyList recipes, including URL import and text parsing.
 | `url` | string | For import/normalize | URL to fetch recipe from |
 | `text` | string | For normalize | Raw recipe text to parse |
 | `save` | boolean | No | Save normalized result to AnyList (normalize only) |
+| `since` | string | No | `YYYY-MM-DD`: only recipes created on or after it (list_ingredients) |
+| `edits` | array | For edit_ingredients | `[{ recipe, line, current_name, quantity?, name?, note?, heading? }]` |
 
 **Actions:**
 
@@ -135,7 +174,44 @@ Manage AnyList recipes, including URL import and text parsing.
 // Parse and preview a recipe without saving (set save=true to also save)
 { "name": "recipes", "arguments": { "action": "normalize", "url": "https://..." } }
 { "name": "recipes", "arguments": { "action": "normalize", "text": "Pasta\n\n1 lb spaghetti\n\n1. Boil pasta", "save": true } }
+
+// Every ingredient line across recipes: recipe | line | quantity | name | note.
+// Filter by text (search), one recipe (name), or creation date (since).
+{ "name": "recipes", "arguments": { "action": "list_ingredients", "search": "salt" } }
+
+// Edit lines in place across recipes. current_name is the line's name now, from
+// list_ingredients; an edit whose line no longer has that name is skipped and
+// reported. Lines keep their position and identity, so shopping-list items stay
+// linked to them. One save per recipe.
+{ "name": "recipes", "arguments": { "action": "edit_ingredients", "edits": [
+    { "recipe": "Salsa", "line": 3, "current_name": "1 tsp kosher salt", "quantity": "6 g", "name": "kosher salt", "note": "about 1 tsp" }
+] } }
+
+// Check recipes against the style guide (all, or one by name). Reports only.
+{ "name": "recipes", "arguments": { "action": "audit" } }
 ```
+
+### Style guide
+
+Set `STYLE_GUIDE_FILE` to a Markdown file describing how recipes and items are
+written in your AnyList (on Render, upload it as a Secret File and point the
+variable at `/etc/secrets/<name>`). The server then sends it as its MCP
+instructions, adds a `style_guide` tool that returns it, and enables
+`recipes` → `audit`. The file is re-read on each use. A ```` ```json ```` block
+in it sets the audit's mechanical rules, all optional:
+
+| Rule | Checks |
+|------|--------|
+| `titleLowercaseWords` | Title case, keeping these words lowercase unless first |
+| `spellings` | `{ "wrong": "right" }`, matched as whole words |
+| `prepInNote` | `true`: text after a comma in a name ("Onion, diced") belongs in the note |
+| `requireGrams` | `true`: each ingredient needs a gram weight in its quantity or note |
+| `noQuantityOk` | Names allowed without a quantity or gram weight, e.g. `["salt", "pepper"]` |
+| `requireNutrition` | `true`: each recipe needs nutrition facts |
+
+Always checked: stray spaces, quantities typed into the name, headings with a
+quantity, duplicate lines, empty or hand-numbered steps. See
+`style-guide.example.md`.
 
 ---
 
@@ -262,7 +338,7 @@ AnyList's only read call downloads the whole account (every list, item, recipe, 
 - Calls that arrive together share one download.
 - At most `ANYLIST_DOWNLOADS_PER_HOUR` downloads per account per hour (default 20). Past that, the cached copy is used; with no cached copy the call fails and says when to retry.
 - After AnyList returns HTTP 429, every AnyList call fails fast for `ANYLIST_429_PAUSE_MINUTES` (default 61), so retries can't extend the freeze.
-- The server no longer opens AnyList's live websocket, which re-downloaded the account on every shopping-list change. Shopping lists refresh from the shared download instead.
+- The server no longer opens AnyList's live websocket, which re-downloaded the account on every shopping-list change. Shopping lists refresh from the shared download instead: reading the list's items accepts a copy up to `ANYLIST_CACHE_LIST_MINUTES` old (default 1), and a store, category, price, or quantity change makes the next read download.
 - Each download is logged with its size and the action that caused it.
 
 ## Typical multi-step interaction
