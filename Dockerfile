@@ -16,6 +16,8 @@ COPY --from=deps /app/node_modules ./node_modules
 COPY src/ ./src/
 COPY scripts/ ./scripts/
 COPY anylist-js/ ./anylist-js/
+# This fork's style guide, read through STYLE_GUIDE_FILE=/app/style-guide.md
+COPY style-guide.md ./
 # Fail fast if the submodule wasn't initialized before building
 RUN test -f anylist-js/lib/index.js || \
     { echo "ERROR: anylist-js submodule is missing. Run: git submodule update --init" && exit 1; }

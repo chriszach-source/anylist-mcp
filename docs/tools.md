@@ -197,7 +197,7 @@ Manage AnyList recipes, including URL import and text parsing.
 
 Set `STYLE_GUIDE_FILE` to a Markdown file describing how recipes and items are
 written in your AnyList (on Render, upload it as a Secret File and point the
-variable at `/etc/secrets/<name>`). The server then sends it as its MCP
+variable at `/etc/secrets/<name>`; this fork instead builds `style-guide.md` from the repo root into the image at `/app/style-guide.md`, so a commit updates it). The server then sends it as its MCP
 instructions, adds a `style_guide` tool that returns it, and enables
 `recipes` → `audit`. The file is re-read on each use. A ```` ```json ```` block
 in it sets the audit's mechanical rules, all optional:

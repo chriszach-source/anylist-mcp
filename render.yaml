@@ -35,6 +35,9 @@ services:
       # Set to the service's public URL, e.g. https://anylist-mcp-xxxx.onrender.com
       - key: BASE_URL
         sync: false
+      # The style guide built into the image (style-guide.md at the repo root)
+      - key: STYLE_GUIDE_FILE
+        value: /app/style-guide.md
       - key: ANYLIST_SESSION_IDLE_MINUTES
         value: "30"
       # Optional: Claude API key for automatic NYT reader tips (nyt_sync). Set it in the dashboard.
