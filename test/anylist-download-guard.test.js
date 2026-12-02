@@ -111,7 +111,7 @@ describe('AnyList download guard', () => {
     assert.equal(downloads(), 1);
   });
 
-  it('reads the shopping list within a minute, and downloads after list operations', async () => {
+  it('reads the shopping list within a minute, and downloads only after a failed list operation', async () => {
     const { client, clock, account, downloads } = env;
     account.items.push({ identifier: 'it-1', name: 'Milk', listId: 'l-1' });
     clock.t += 30 * 1000;
@@ -121,7 +121,32 @@ describe('AnyList download guard', () => {
     assert.equal(downloads(), 2);
     await client._postListOps([]);
     await client.getItems();
-    assert.equal(downloads(), 3, 'a list operation makes the next read download');
+    assert.equal(downloads(), 2, 'a successful list operation keeps the cache');
+    const post = env.anylist.client.post;
+    env.anylist.client.post = async () => { throw new Error('boom'); };
+    await assert.rejects(client._postListOps([]), /boom/);
+    env.anylist.client.post = post;
+    await client.getItems();
+    assert.equal(downloads(), 3, 'a failed one makes the next read download');
+  });
+
+  it('sets recipeDataId from every download, so a save never goes out without it', async () => {
+    const fresh = setup();
+    assert.equal(fresh.anylist.recipeDataId, null);
+    await fresh.anylist.getMealPlanningCalendarEvents(true);
+    assert.equal(fresh.anylist.recipeDataId, 'data-1');
+  });
+
+  it('refuses to create or import a second recipe with an existing name', async () => {
+    const { client } = env;
+    await assert.rejects(client.createRecipe({ name: 'SOUP' }), /already exists/);
+    env.anylist.client.post = async (path) => {
+      if (path.startsWith('data/recipes/web-import')) {
+        return { body: new env.anylist.protobuf.PBRecipeWebImportResponse({ statusCode: 0, recipe: { identifier: 'web-1', name: 'Pasta' } }).toBuffer() };
+      }
+      throw new Error('unexpected ' + path);
+    };
+    await assert.rejects(client.importRecipeFromUrl('https://example.com/pasta'), /Recipe "Pasta" already exists/);
   });
 
   it('downloads again once the cache is older than the max age', async () => {

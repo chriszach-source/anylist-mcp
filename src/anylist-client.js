@@ -219,6 +219,17 @@ class AnyListClient {
     else recipes.push(plain);
   }
 
+  /** Refuse a name an existing recipe already has: a second recipe with it makes update and edit_ingredients ambiguous. */
+  async _assertRecipeNameFree(name) {
+    const recipes = await this._recipes(WRITE_MAX_AGE_MS, 'recipes.name_check');
+    const existing = recipes.find(r => r.name && r.name.toLowerCase() === String(name || '').toLowerCase());
+    if (existing) {
+      const error = new Error(`Recipe "${existing.name}" already exists. Use action "update" to change it; that keeps its collections and meal-plan links.`);
+      error.duplicateRecipe = true;
+      throw error;
+    }
+  }
+
   /** After a failed or partial write, make the next read download fresh data. */
   _invalidate() {
     this._guard?.invalidate();
@@ -1039,9 +1050,14 @@ class AnyListClient {
     opList.setOperations(ops);
     const form = new FormData();
     form.append('operations', opList.toBuffer());
-    await this.client.client.post(path, { body: form });
-    // These operations don't update the loaded List objects, so the next read must download.
-    this._invalidate();
+    try {
+      await this.client.client.post(path, { body: form });
+    } catch (error) {
+      // Callers update the loaded items themselves after a successful post; after a failure the
+      // loaded state may be wrong, so the next read downloads.
+      this._invalidate();
+      throw error;
+    }
   }
 
   // ===== RECIPES =====
@@ -1141,6 +1157,7 @@ class AnyListClient {
 
       if (decoded.statusCode === 0 && decoded.recipe) {
         // Native import succeeded
+        await this._assertRecipeNameFree(decoded.recipe.name);
         const recipe = await this.client.createRecipe({
           name: decoded.recipe.name,
           note: decoded.recipe.note || null,
@@ -1176,6 +1193,7 @@ class AnyListClient {
       }
       nativeError = decoded.siteSpecificHelpText || 'Native import returned no recipe';
     } catch (error) {
+      if (error.duplicateRecipe) throw error;
       nativeError = error.message;
     }
 
@@ -1206,6 +1224,7 @@ class AnyListClient {
         method: 'normalizer',
       };
     } catch (fallbackError) {
+      if (fallbackError.duplicateRecipe) throw fallbackError;
       throw new Error(`Failed to import recipe from URL: native import failed (${nativeError}), normalizer also failed (${fallbackError.message})`);
     }
   }
@@ -1214,6 +1233,7 @@ class AnyListClient {
     if (!this.client) {
       throw new Error('Not connected. Call connect() first.');
     }
+    await this._assertRecipeNameFree(name);
     try {
       const nowSecs = Date.now() / 1000;
       const recipeObj = { name, creationTimestamp: nowSecs };
@@ -1445,14 +1465,12 @@ class AnyListClient {
           results.push({ ...edit, outcome: `line ${edit.line} is now "${current}", not "${edit.currentName}"; skipped` });
           continue;
         }
-        if (edit.quantity !== undefined) ing._quantity = edit.quantity || null;
-        if (edit.name !== undefined) {
-          if (!String(edit.name).trim()) {
-            results.push({ ...edit, outcome: 'a line needs a name; skipped' });
-            continue;
-          }
-          ing._name = String(edit.name).trim();
+        if (edit.name !== undefined && !String(edit.name).trim()) {
+          results.push({ ...edit, outcome: 'a line needs a name; skipped' });
+          continue;
         }
+        if (edit.quantity !== undefined) ing._quantity = edit.quantity || null;
+        if (edit.name !== undefined) ing._name = String(edit.name).trim();
         if (edit.note !== undefined) ing._note = edit.note || null;
         if (edit.isHeading !== undefined) ing._isHeading = Boolean(edit.isHeading);
         // Kept in step with the fields, as the recipes tool builds it.
@@ -1463,7 +1481,14 @@ class AnyListClient {
         results.push({ ...edit, outcome: 'updated' });
       }
       if (changed) {
-        await recipe.save();
+        try {
+          await recipe.save();
+        } catch (error) {
+          // The edits were made on the loaded recipe; drop them by downloading fresh data next time.
+          this.client.recipes = null;
+          this._invalidate();
+          throw new Error(`Failed to save ingredient edits to "${recipe.name}": ${error.message}`);
+        }
         this._cacheRecipe(recipe);
       }
     }

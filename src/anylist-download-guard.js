@@ -82,6 +82,9 @@ export function installDownloadGuard(anylist, { account = 'default', now = Date.
     const result = await http.post('data/user-data/get');
     anylist._userData = anylist.protobuf.PBUserDataResponse.decode(result.body);
     anylist.calendarId = anylist._userData.mealPlanningCalendarResponse?.calendarId;
+    // The library sets this only in getRecipes()/getRecipeCollections(), which now return a cached
+    // array without re-reading; a recipe saved without it is lost.
+    anylist.recipeDataId = anylist._userData.recipeDataResponse?.recipeDataId || anylist.recipeDataId;
     state.fetchedAt = now();
     state.version += 1;
     state.account.downloads.push(state.fetchedAt);
