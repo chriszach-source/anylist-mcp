@@ -253,6 +253,18 @@ Skipped without changes: a recipe whose NYT URL is already the source of an AnyL
 
 ---
 
+## AnyList download limits
+
+AnyList's only read call downloads the whole account (every list, item, recipe, meal plan, and collection). AnyList freezes syncing for an hour when an account downloads too much, so the server limits these downloads:
+
+- Reads reuse the last download for up to `ANYLIST_CACHE_READ_MINUTES` (default 5). Updates, deletes, and collection changes reuse it for up to `ANYLIST_CACHE_WRITE_MINUTES` (default 3), since they merge with stored data. A recipe edited in the AnyList app within that window may not be seen yet.
+- The server's own recipe and collection changes are applied to the cached copy, so a read right after a write sees it without downloading.
+- Calls that arrive together share one download.
+- At most `ANYLIST_DOWNLOADS_PER_HOUR` downloads per account per hour (default 20). Past that, the cached copy is used; with no cached copy the call fails and says when to retry.
+- After AnyList returns HTTP 429, every AnyList call fails fast for `ANYLIST_429_PAUSE_MINUTES` (default 61), so retries can't extend the freeze.
+- The server no longer opens AnyList's live websocket, which re-downloaded the account on every shopping-list change. Shopping lists refresh from the shared download instead.
+- Each download is logged with its size and the action that caused it.
+
 ## Typical multi-step interaction
 
 1. **Browse recipes** — `recipes` → `list`
