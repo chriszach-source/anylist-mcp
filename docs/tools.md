@@ -110,6 +110,8 @@ unless the list's "remember item categories" setting is off.
 
 Manage AnyList recipes, including URL import and text parsing.
 
+`create` refuses a name an existing recipe already has (case doesn't matter) and says to use `update`, which keeps the recipe's collections and meal-plan links.
+
 | Parameter | Type | Required | Description |
 |-----------|------|----------|-------------|
 | `action` | enum | Yes | See actions below |

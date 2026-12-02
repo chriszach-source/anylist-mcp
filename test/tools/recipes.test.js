@@ -104,6 +104,15 @@ describe('recipes tool', () => {
       assert.equal(client._recipes.length, 1);
     });
 
+    it('refuses a name that already exists and points to update, leaving the recipe alone', async () => {
+      await handlers.recipes({ action: 'create', name: 'Soup', note: 'first' });
+      const result = await handlers.recipes({ action: 'create', name: 'soup', note: 'second' });
+      assert.equal(result.isError, true);
+      assert.ok(result.content[0].text.includes('Use action "update"'));
+      assert.equal(client._recipes.length, 1);
+      assert.equal(client._recipes[0].note, 'first');
+    });
+
     it('creates recipe with all fields', async () => {
       await handlers.recipes({
         action: 'create',

@@ -29,7 +29,7 @@ export const toIngredient = (i) => {
 };
 
 export function register(server, getClient) {
-  const { elicitRequiredField, elicitConfirmation } = createElicitationHelpers(server);
+  const { elicitRequiredField } = createElicitationHelpers(server);
 
   server.registerTool("recipes", {
     title: "Recipes",
@@ -139,9 +139,9 @@ export function register(server, getClient) {
           const existingRecipes = await client.getRecipes(recipeName);
           const exactMatch = existingRecipes.find(r => r.name.toLowerCase() === recipeName.toLowerCase());
           if (exactMatch) {
-            const confirmed = await elicitConfirmation(`Recipe "${exactMatch.name}" already exists. Overwrite?`);
-            if (!confirmed) return textResponse(`Cancelled — recipe "${exactMatch.name}" was not overwritten.`);
-            await client.deleteRecipe(exactMatch.name);
+            // Overwriting by delete-and-create dropped the recipe from its collections and broke
+            // meal-plan links, so point to update, which keeps them.
+            return errorResponse(`Recipe "${exactMatch.name}" already exists. Use action "update" to change it; that keeps its collections and meal-plan links.`);
           }
           const photo = photo_url ? await resolvePhoto(client, photo_url) : { photoIds: [], photoUrls: [], warning: '' };
           const result = await client.createRecipe({
